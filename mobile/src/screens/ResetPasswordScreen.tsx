@@ -5,21 +5,25 @@ import {
   View,
   TextInput,
   TouchableOpacity,
+  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
   Image,
   Dimensions,
-  SafeAreaView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
+import { confirmPasswordReset } from '../services/auth.service';
 
 const { width } = Dimensions.get('window');
 
 interface ResetPasswordScreenProps {
+  email: string;
+  resetToken: string;
   onBack: () => void;
-  onContinue: (newPassword: string) => void;
+  onContinue: (successMessage: string) => void;
 }
 
 const validatePassword = (value: string): string | null => {
@@ -29,35 +33,56 @@ const validatePassword = (value: string): string | null => {
   if (value.length < 8) {
     return 'Password must be at least 8 characters long.';
   }
-  if (!/[A-Za-z]/.test(value)) {
-    return 'Password must contain at least one letter.';
-  }
-  if (!/[0-9]/.test(value)) {
-    return 'Password must contain at least one number.';
-  }
-  if (!/[^A-Za-z0-9\s]/.test(value)) {
-    return 'Password must contain at least one symbol.';
-  }
   return null;
 };
 
 export const ResetPasswordScreen: React.FC<ResetPasswordScreenProps> = ({
+  email,
+  resetToken,
   onBack,
   onContinue,
 }) => {
   const [password, setPassword] = useState<string>('');
+  const [confirmPassword, setConfirmPassword] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
-  const handleContinue = () => {
+  const handleContinue = async () => {
+    if (isSubmitting) return;
+
     const errorMessage = validatePassword(password);
     if (errorMessage) {
       setValidationError(errorMessage);
       return;
     }
 
+    if (password !== confirmPassword) {
+      setValidationError('Passwords do not match.');
+      return;
+    }
+
+    if (!email || !resetToken) {
+      setValidationError('Your password reset session has expired. Please restart recovery.');
+      return;
+    }
+
     setValidationError(null);
-    onContinue(password);
+    setIsSubmitting(true);
+    try {
+      const res = await confirmPasswordReset(email, resetToken, password);
+      setPassword('');
+      setConfirmPassword('');
+      onContinue(res.message);
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to reset your password. Please try again.';
+      setValidationError(msg);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -124,7 +149,7 @@ export const ResetPasswordScreen: React.FC<ResetPasswordScreenProps> = ({
 
               {/* Password Field */}
               <View style={styles.formGroup}>
-                <Text style={styles.inputLabel}>Password</Text>
+                <Text style={styles.inputLabel}>New Password (Min 8 Characters)</Text>
                 <View
                   style={[
                     styles.inputWrapper,
@@ -151,9 +176,9 @@ export const ResetPasswordScreen: React.FC<ResetPasswordScreenProps> = ({
                     secureTextEntry={!showPassword}
                     autoCapitalize="none"
                     autoCorrect={false}
-                    returnKeyType="done"
-                    onSubmitEditing={handleContinue}
-                    accessibilityLabel="Password"
+                    editable={!isSubmitting}
+                    returnKeyType="next"
+                    accessibilityLabel="New Password"
                   />
                   <TouchableOpacity
                     onPress={() => setShowPassword((prev) => !prev)}
@@ -170,13 +195,55 @@ export const ResetPasswordScreen: React.FC<ResetPasswordScreenProps> = ({
                 </View>
               </View>
 
+              {/* Confirm Password Field */}
+              <View style={styles.formGroup}>
+                <Text style={styles.inputLabel}>Confirm New Password</Text>
+                <View
+                  style={[
+                    styles.inputWrapper,
+                    validationError ? styles.inputWrapperError : null,
+                  ]}
+                >
+                  <Ionicons
+                    name="lock-closed-outline"
+                    size={16}
+                    color="#94a3b8"
+                    style={styles.inputLeftIcon}
+                  />
+                  <TextInput
+                    style={styles.textInput}
+                    placeholder="••••••••••••"
+                    placeholderTextColor="#94a3b8"
+                    value={confirmPassword}
+                    onChangeText={(val) => {
+                      setConfirmPassword(val);
+                      if (validationError) {
+                        setValidationError(null);
+                      }
+                    }}
+                    secureTextEntry={!showPassword}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    editable={!isSubmitting}
+                    returnKeyType="done"
+                    onSubmitEditing={handleContinue}
+                    accessibilityLabel="Confirm New Password"
+                  />
+                </View>
+              </View>
+
               {/* Continue CTA Button */}
               <TouchableOpacity
-                style={styles.primaryButton}
+                style={[styles.primaryButton, isSubmitting ? styles.primaryButtonDisabled : null]}
                 onPress={handleContinue}
+                disabled={isSubmitting}
                 activeOpacity={0.85}
               >
-                <Text style={styles.primaryButtonText}>Continue</Text>
+                {isSubmitting ? (
+                  <ActivityIndicator color="#ffffff" size="small" />
+                ) : (
+                  <Text style={styles.primaryButtonText}>Reset Password</Text>
+                )}
               </TouchableOpacity>
             </View>
           </ScrollView>
@@ -353,6 +420,9 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.25,
     shadowRadius: 6,
     elevation: 3,
+  },
+  primaryButtonDisabled: {
+    opacity: 0.7,
   },
   primaryButtonText: {
     color: '#ffffff',

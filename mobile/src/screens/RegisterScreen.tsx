@@ -11,8 +11,8 @@ import {
   ScrollView,
   Image,
   Dimensions,
-  SafeAreaView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
@@ -31,49 +31,72 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigateToLogi
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
+  const [workshopName, setWorkshopName] = useState('');
+  const [businessRegNumber, setBusinessRegNumber] = useState('');
+  const [city, setCity] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
   const [localError, setLocalError] = useState<string | null>(null);
   const [successInfo, setSuccessInfo] = useState<string | null>(null);
+  const [isPendingGarageApproval, setIsPendingGarageApproval] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [isLoggingInAfterRegister, setIsLoggingInAfterRegister] = useState(false);
 
   const handleRegister = async () => {
+    if (isSubmitting || isLoading) return;
+
     setLocalError(null);
     setSuccessInfo(null);
     clearError();
 
-    if (!fullName.trim()) {
-      setLocalError('Please enter your full name');
+    if (!fullName.trim() || fullName.trim().length < 2) {
+      setLocalError('Please enter your full name (at least 2 characters).');
       return;
     }
     if (!email.trim()) {
-      setLocalError('Please enter your email address');
+      setLocalError('Please enter your email address.');
       return;
     }
 
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(email.trim())) {
-      setLocalError('Please enter a valid email address');
+      setLocalError('Please enter a valid email address.');
       return;
     }
 
     if (!phone.trim()) {
-      setLocalError('Please enter your phone number');
+      setLocalError('Please enter your phone number.');
       return;
     }
 
-    if (!password || password.length < 6) {
-      setLocalError('Password must be at least 6 characters');
+    if (selectedRole === 'garage') {
+      if (!workshopName.trim()) {
+        setLocalError('Workshop name is required for garage partner registration.');
+        return;
+      }
+      if (!businessRegNumber.trim()) {
+        setLocalError('Business registration number is required for garage partner registration.');
+        return;
+      }
+      if (!city.trim()) {
+        setLocalError('City is required for garage partner registration.');
+        return;
+      }
+    }
+
+    if (!password || password.length < 8) {
+      setLocalError('Password must be at least 8 characters long.');
       return;
     }
 
     if (password !== confirmPassword) {
-      setLocalError('Passwords do not match');
+      setLocalError('Passwords do not match.');
       return;
     }
 
+    setIsSubmitting(true);
     try {
       const result = await register({
         fullName: fullName.trim(),
@@ -81,20 +104,31 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigateToLogi
         phone: phone.trim(),
         password,
         role: selectedRole,
+        ...(selectedRole === 'garage'
+          ? {
+              workshopName: workshopName.trim(),
+              businessRegNumber: businessRegNumber.trim(),
+              city: city.trim(),
+            }
+          : {}),
       });
 
+      setIsPendingGarageApproval(Boolean(result.pendingVerification || selectedRole === 'garage'));
       setSuccessInfo(result.message || 'Account registered successfully!');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Registration failed';
       setLocalError(msg);
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   const handleAutoLogin = async () => {
+    if (isLoggingInAfterRegister || isLoading) return;
     setIsLoggingInAfterRegister(true);
     try {
       await login({
-        username: email.trim().toLowerCase(),
+        email: email.trim().toLowerCase(),
         password,
         role: selectedRole,
         selectedRole,
@@ -154,32 +188,56 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigateToLogi
               <View style={styles.cardBody}>
                 {successInfo ? (
                   <View style={styles.successBox}>
-                    <Ionicons name="checkmark-circle" size={32} color="#16a34a" />
-                    <Text style={styles.successTitle}>Registration Successful!</Text>
-                    <Text style={styles.successText}>
-                      Your account for <Text style={styles.boldText}>{email}</Text> has been created in the AutoCare 360 database.
+                    <Ionicons
+                      name={isPendingGarageApproval ? 'time-outline' : 'checkmark-circle'}
+                      size={32}
+                      color={isPendingGarageApproval ? '#d97706' : '#16a34a'}
+                    />
+                    <Text style={styles.successTitle}>
+                      {isPendingGarageApproval
+                        ? 'Pending Verification'
+                        : 'Registration Successful!'}
                     </Text>
-
-                    <TouchableOpacity
-                      style={styles.primaryButton}
-                      onPress={handleAutoLogin}
-                      disabled={isLoggingInAfterRegister}
-                    >
-                      {isLoggingInAfterRegister ? (
-                        <ActivityIndicator color="#ffffff" size="small" />
+                    <Text style={styles.successText}>
+                      {isPendingGarageApproval ? (
+                        successInfo
                       ) : (
                         <>
-                          <Text style={styles.primaryButtonText}>Sign In Directly</Text>
-                          <Ionicons name="arrow-forward" size={16} color="#ffffff" />
+                          Your account for <Text style={styles.boldText}>{email}</Text> has been created in the AutoCare 360 database.
                         </>
                       )}
-                    </TouchableOpacity>
+                    </Text>
+
+                    {!isPendingGarageApproval ? (
+                      <TouchableOpacity
+                        style={styles.primaryButton}
+                        onPress={handleAutoLogin}
+                        disabled={isLoggingInAfterRegister}
+                      >
+                        {isLoggingInAfterRegister ? (
+                          <ActivityIndicator color="#ffffff" size="small" />
+                        ) : (
+                          <>
+                            <Text style={styles.primaryButtonText}>Sign In Directly</Text>
+                            <Ionicons name="arrow-forward" size={16} color="#ffffff" />
+                          </>
+                        )}
+                      </TouchableOpacity>
+                    ) : null}
 
                     <TouchableOpacity
-                      style={styles.secondaryButton}
+                      style={isPendingGarageApproval ? styles.primaryButton : styles.secondaryButton}
                       onPress={() => onNavigateToLogin(email)}
                     >
-                      <Text style={styles.secondaryButtonText}>Back to Sign In</Text>
+                      <Text
+                        style={
+                          isPendingGarageApproval
+                            ? styles.primaryButtonText
+                            : styles.secondaryButtonText
+                        }
+                      >
+                        Back to Sign In
+                      </Text>
                     </TouchableOpacity>
                   </View>
                 ) : (
@@ -288,14 +346,65 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigateToLogi
                           value={phone}
                           onChangeText={setPhone}
                           keyboardType="phone-pad"
-                          editable={!isLoading}
+                          editable={!isLoading && !isSubmitting}
                         />
                       </View>
                     </View>
 
+                    {/* Garage Partner Required Fields */}
+                    {selectedRole === 'garage' ? (
+                      <>
+                        <View style={styles.formGroup}>
+                          <Text style={styles.inputLabel}>Workshop Name</Text>
+                          <View style={styles.inputWrapper}>
+                            <Ionicons name="business-outline" size={16} color="#94a3b8" style={styles.inputLeftIcon} />
+                            <TextInput
+                              style={styles.textInput}
+                              placeholder="Enter registered workshop name"
+                              placeholderTextColor="#94a3b8"
+                              value={workshopName}
+                              onChangeText={setWorkshopName}
+                              editable={!isLoading && !isSubmitting}
+                            />
+                          </View>
+                        </View>
+
+                        <View style={styles.formGroup}>
+                          <Text style={styles.inputLabel}>Business Registration Number</Text>
+                          <View style={styles.inputWrapper}>
+                            <Ionicons name="document-text-outline" size={16} color="#94a3b8" style={styles.inputLeftIcon} />
+                            <TextInput
+                              style={styles.textInput}
+                              placeholder="e.g. PV-123456"
+                              placeholderTextColor="#94a3b8"
+                              value={businessRegNumber}
+                              onChangeText={setBusinessRegNumber}
+                              autoCapitalize="characters"
+                              editable={!isLoading && !isSubmitting}
+                            />
+                          </View>
+                        </View>
+
+                        <View style={styles.formGroup}>
+                          <Text style={styles.inputLabel}>City</Text>
+                          <View style={styles.inputWrapper}>
+                            <Ionicons name="location-outline" size={16} color="#94a3b8" style={styles.inputLeftIcon} />
+                            <TextInput
+                              style={styles.textInput}
+                              placeholder="e.g. Colombo"
+                              placeholderTextColor="#94a3b8"
+                              value={city}
+                              onChangeText={setCity}
+                              editable={!isLoading && !isSubmitting}
+                            />
+                          </View>
+                        </View>
+                      </>
+                    ) : null}
+
                     {/* Password Field */}
                     <View style={styles.formGroup}>
-                      <Text style={styles.inputLabel}>Password (Min 6 Characters)</Text>
+                      <Text style={styles.inputLabel}>Password (Min 8 Characters)</Text>
                       <View style={styles.inputWrapper}>
                         <Ionicons name="lock-closed-outline" size={16} color="#94a3b8" style={styles.inputLeftIcon} />
                         <TextInput
@@ -305,7 +414,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigateToLogi
                           value={password}
                           onChangeText={setPassword}
                           secureTextEntry={!showPassword}
-                          editable={!isLoading}
+                          editable={!isLoading && !isSubmitting}
                         />
                         <TouchableOpacity onPress={() => setShowPassword(!showPassword)} style={styles.eyeToggleBtn}>
                           <Ionicons name={showPassword ? 'eye-off-outline' : 'eye-outline'} size={17} color="#94a3b8" />
@@ -325,19 +434,22 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigateToLogi
                           value={confirmPassword}
                           onChangeText={setConfirmPassword}
                           secureTextEntry={!showPassword}
-                          editable={!isLoading}
+                          editable={!isLoading && !isSubmitting}
                         />
                       </View>
                     </View>
 
                     {/* Submit Button */}
                     <TouchableOpacity
-                      style={[styles.primaryButton, isLoading && styles.primaryButtonDisabled]}
+                      style={[
+                        styles.primaryButton,
+                        (isLoading || isSubmitting) && styles.primaryButtonDisabled,
+                      ]}
                       onPress={handleRegister}
-                      disabled={isLoading}
+                      disabled={isLoading || isSubmitting}
                       activeOpacity={0.85}
                     >
-                      {isLoading ? (
+                      {isLoading || isSubmitting ? (
                         <ActivityIndicator color="#ffffff" size="small" />
                       ) : (
                         <>

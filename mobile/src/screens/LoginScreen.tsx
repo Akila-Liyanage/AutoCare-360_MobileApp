@@ -11,8 +11,8 @@ import {
   ScrollView,
   Image,
   Dimensions,
-  SafeAreaView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
@@ -25,9 +25,11 @@ interface LoginScreenProps {
   onNavigateToRegister: () => void;
   onNavigateToForgotPassword: () => void;
   initialEmail?: string;
+  successNotice?: string | null;
+  onDismissSuccessNotice?: () => void;
 }
 
-const DEMO_EMAILS: Record<AuthRole, string> = {
+const DEV_QUICK_FILL_EMAILS: Record<AuthRole, string> = {
   owner: 'david.silva@autocare.io',
   garage: 'service@apexprecision.com',
   admin: 'admin.silva@autocare.io',
@@ -43,33 +45,52 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   onNavigateToRegister,
   onNavigateToForgotPassword,
   initialEmail,
+  successNotice,
+  onDismissSuccessNotice,
 }) => {
-  const { login, error, clearError, isLoading } = useAuth();
+  const {
+    login,
+    error,
+    sessionNotice,
+    pendingVerificationMessage,
+    clearError,
+    clearSessionNotice,
+    clearPendingVerification,
+    isLoading,
+  } = useAuth();
 
   const [selectedRole, setSelectedRole] = useState<AuthRole>('owner');
-  const [email, setEmail] = useState<string>(initialEmail || DEMO_EMAILS.owner);
-  const [password, setPassword] = useState<string>('Password123!');
+  const [email, setEmail] = useState<string>(initialEmail || '');
+  const [password, setPassword] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [rememberDevice, setRememberDevice] = useState<boolean>(true);
   const [localError, setLocalError] = useState<string | null>(null);
   const [localSuccess, setLocalSuccess] = useState<string | null>(null);
+
+  const isDevMode = typeof __DEV__ !== 'undefined' && __DEV__;
 
   const handleRoleSelect = (role: AuthRole) => {
     setSelectedRole(role);
     setLocalError(null);
     setLocalSuccess(null);
     clearError();
+    clearPendingVerification();
+  };
 
-    // If email is currently one of the demo emails or empty, update to the selected role's demo email
-    if (!email || Object.values(DEMO_EMAILS).includes(email.trim().toLowerCase())) {
-      setEmail(DEMO_EMAILS[role]);
-    }
+  const handleDevQuickFillEmail = () => {
+    if (!isDevMode) return;
+    setEmail(DEV_QUICK_FILL_EMAILS[selectedRole]);
+    setLocalError(null);
+    clearError();
   };
 
   const handleLoginSubmit = async () => {
     setLocalError(null);
     setLocalSuccess(null);
     clearError();
+    clearSessionNotice();
+    clearPendingVerification();
+    onDismissSuccessNotice?.();
 
     const trimmedEmail = email.trim();
     if (!trimmedEmail) {
@@ -83,7 +104,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
     try {
       await login({
-        username: trimmedEmail,
+        email: trimmedEmail,
         password,
         role: selectedRole,
         selectedRole,
@@ -91,6 +112,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       });
       setLocalSuccess('Authentication successful! Welcome to AutoCare 360.');
     } catch (err: unknown) {
+      if (
+        err instanceof Error &&
+        err.name === 'AuthServiceError' &&
+        ((err as any).code === 'PENDING_VERIFICATION' || (err as any).code === 'INACTIVE_GARAGE')
+      ) {
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Login failed. Please check your credentials.';
       setLocalError(msg);
     }
@@ -234,6 +262,22 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   </TouchableOpacity>
                 </View>
 
+                {/* Pending Garage Verification Notice */}
+                {pendingVerificationMessage ? (
+                  <View style={styles.pendingBanner}>
+                    <Ionicons name="time-outline" size={17} color="#b45309" />
+                    <Text style={styles.pendingText}>{pendingVerificationMessage}</Text>
+                  </View>
+                ) : null}
+
+                {/* Session Restore / Network Notice */}
+                {sessionNotice && !pendingVerificationMessage ? (
+                  <View style={styles.sessionNoticeBanner}>
+                    <Ionicons name="information-circle-outline" size={17} color="#0056A2" />
+                    <Text style={styles.sessionNoticeText}>{sessionNotice}</Text>
+                  </View>
+                ) : null}
+
                 {/* Inline Error Notice */}
                 {displayError ? (
                   <View style={styles.errorBanner}>
@@ -243,11 +287,26 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 ) : null}
 
                 {/* Inline Success Notice */}
-                {localSuccess ? (
+                {localSuccess || successNotice ? (
                   <View style={styles.successBanner}>
                     <Ionicons name="checkmark-circle-outline" size={16} color="#16a34a" />
-                    <Text style={styles.successText}>{localSuccess}</Text>
+                    <Text style={styles.successText}>{localSuccess || successNotice}</Text>
                   </View>
+                ) : null}
+
+                {/* Dev-only quick-fill email helper (never shown in release builds, no password hardcoded) */}
+                {isDevMode ? (
+                  <TouchableOpacity
+                    style={styles.devQuickFillBtn}
+                    onPress={handleDevQuickFillEmail}
+                    disabled={isLoading}
+                    activeOpacity={0.75}
+                  >
+                    <Ionicons name="flask-outline" size={13} color="#475569" />
+                    <Text style={styles.devQuickFillText}>
+                      DEV: Fill {selectedRole} email
+                    </Text>
+                  </TouchableOpacity>
                 ) : null}
 
                 {/* Account Email Field */}
@@ -414,6 +473,62 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: '#ffffff',
+  },
+  pendingBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: '#fffbeb',
+    borderWidth: 1,
+    borderColor: '#fde68a',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 12,
+  },
+  pendingText: {
+    flex: 1,
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: '#92400e',
+    fontWeight: '600',
+  },
+  sessionNoticeBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: '#ebf5ff',
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 12,
+  },
+  sessionNoticeText: {
+    flex: 1,
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: '#004684',
+    fontWeight: '600',
+  },
+  devQuickFillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-end',
+    gap: 5,
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    marginBottom: 10,
+  },
+  devQuickFillText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#475569',
   },
   topLogoBar: {
     height: 60,

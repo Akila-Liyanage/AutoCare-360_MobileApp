@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   StyleSheet,
   Text,
@@ -10,25 +10,78 @@ import {
   Platform,
   ScrollView,
   Image,
-  SafeAreaView,
+  ActivityIndicator,
+  Linking,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
+import { AuthUser } from '../types/auth.types';
+import { useAuth } from '../context/AuthContext';
+import {
+  buildSingleFileFormData,
+  PickedFileAsset,
+  validateImageAsset,
+} from '../utils/media';
 
 export type OwnerProfileData = {
+  ownerId?: string;
   fullName: string;
   email: string;
   phone: string;
   preferredLanguage: string;
   primaryRegion: string;
+  profileImage?: string;
+  memberSince?: string;
+  status?: 'active' | 'pending' | 'suspended';
 };
 
 export const DEFAULT_OWNER_PROFILE: OwnerProfileData = {
-  fullName: 'David Silva',
-  email: 'david.silva@autocare.io',
-  phone: '077-0603956',
-  preferredLanguage: 'English',
-  primaryRegion: 'Colombo, Sri Lanka',
+  ownerId: 'Not provided',
+  fullName: 'Not provided',
+  email: 'Not provided',
+  phone: 'Not provided',
+  preferredLanguage: 'Not provided',
+  primaryRegion: 'Not provided',
+  memberSince: 'Not provided',
+  status: undefined,
 };
+
+const formatMemberDate = (isoDate?: string): string => {
+  if (!isoDate) return 'Not provided';
+  const parsed = new Date(isoDate);
+  if (Number.isNaN(parsed.getTime())) return 'Not provided';
+  return parsed.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+};
+
+export const buildOwnerProfileFromUser = (
+  user: AuthUser | null | undefined
+): OwnerProfileData => {
+  if (!user) return DEFAULT_OWNER_PROFILE;
+
+  const regionParts = [user.city, user.country]
+    .map((v) => (v || '').trim())
+    .filter(Boolean);
+
+  return {
+    ownerId: user.id || user._id || 'Not provided',
+    fullName: (user.fullName || user.name || '').trim() || 'Not provided',
+    email: (user.email || '').trim() || 'Not provided',
+    phone: (user.phone || '').trim() || 'Not provided',
+    preferredLanguage: (user.preferredLanguage || '').trim() || 'Not provided',
+    primaryRegion: regionParts.length > 0 ? regionParts.join(', ') : 'Not provided',
+    profileImage: (user.profileImage || '').trim() || undefined,
+    memberSince: formatMemberDate(user.createdAt),
+    status: user.status,
+  };
+};
+
+const sanitizeEditableValue = (value: string): string =>
+  value === 'Not provided' ? '' : value;
 
 const LANGUAGE_OPTIONS = ['English', 'Sinhala', 'Tamil'];
 
@@ -36,7 +89,7 @@ export type EditProfileScreenProps = {
   initialProfile?: OwnerProfileData;
   onBack: () => void;
   onCancel: () => void;
-  onSave: (updatedProfile: OwnerProfileData) => void;
+  onSave: (updatedProfile: OwnerProfileData) => void | Promise<void>;
   onHomePress: () => void;
   onVehiclesPress: () => void;
   onRecordsPress: () => void;
@@ -49,6 +102,7 @@ type FormErrors = {
   fullName?: string;
   email?: string;
   phone?: string;
+  submit?: string;
 };
 
 export const EditProfileScreen: React.FC<EditProfileScreenProps> = ({
@@ -63,17 +117,118 @@ export const EditProfileScreen: React.FC<EditProfileScreenProps> = ({
   onNotificationsPress,
   onMenuPress,
 }) => {
-  const [fullName, setFullName] = useState<string>(initialProfile.fullName);
-  const [email, setEmail] = useState<string>(initialProfile.email);
-  const [phone, setPhone] = useState<string>(initialProfile.phone);
+  const [fullName, setFullName] = useState<string>(
+    sanitizeEditableValue(initialProfile.fullName)
+  );
+  const [email, setEmail] = useState<string>(
+    sanitizeEditableValue(initialProfile.email)
+  );
+  const [phone, setPhone] = useState<string>(
+    sanitizeEditableValue(initialProfile.phone)
+  );
   const [preferredLanguage, setPreferredLanguage] = useState<string>(
-    initialProfile.preferredLanguage
+    sanitizeEditableValue(initialProfile.preferredLanguage) || 'English'
   );
   const [primaryRegion, setPrimaryRegion] = useState<string>(
-    initialProfile.primaryRegion
+    sanitizeEditableValue(initialProfile.primaryRegion)
   );
+  const { uploadProfileImage } = useAuth();
   const [languageMenuOpen, setLanguageMenuOpen] = useState<boolean>(false);
   const [errors, setErrors] = useState<FormErrors>({});
+  const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [avatarUri, setAvatarUri] = useState<string | undefined>(
+    initialProfile.profileImage
+  );
+  const [uploadingPhoto, setUploadingPhoto] = useState<boolean>(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [photoSuccess, setPhotoSuccess] = useState<string | null>(null);
+  const [photoSettingsNeeded, setPhotoSettingsNeeded] = useState<boolean>(false);
+
+  const handleUploadSelectedPhoto = async (asset: PickedFileAsset) => {
+    setUploadingPhoto(true);
+    setPhotoError(null);
+    setPhotoSuccess(null);
+    try {
+      const formData = buildSingleFileFormData('profileImage', asset);
+      const updatedUser = await uploadProfileImage(formData);
+      setAvatarUri(updatedUser.profileImage || asset.uri);
+      setPhotoSuccess('Profile photo updated.');
+    } catch (err) {
+      setPhotoError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to upload profile photo right now.'
+      );
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handlePickProfilePhoto = async (source: 'gallery' | 'camera') => {
+    if (uploadingPhoto) return;
+    setPhotoError(null);
+    setPhotoSuccess(null);
+    setPhotoSettingsNeeded(false);
+
+    const perm =
+      source === 'camera'
+        ? await ImagePicker.requestCameraPermissionsAsync()
+        : await ImagePicker.requestMediaLibraryPermissionsAsync();
+
+    if (!perm.granted) {
+      setPhotoSettingsNeeded(perm.canAskAgain === false);
+      setPhotoError(
+        source === 'camera'
+          ? 'Camera permission is required to take a profile photo.'
+          : 'Photo library permission is required to select a profile photo.'
+      );
+      return;
+    }
+
+    const result =
+      source === 'camera'
+        ? await ImagePicker.launchCameraAsync({
+            mediaTypes: ['images'],
+            allowsEditing: true,
+            aspect: [1, 1],
+            quality: 0.85,
+          })
+        : await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ['images'],
+            allowsEditing: true,
+            aspect: [1, 1],
+            quality: 0.85,
+          });
+
+    if (result.canceled || !result.assets?.[0]) return;
+    const raw = result.assets[0];
+    const check = validateImageAsset({
+      uri: raw.uri,
+      fileName: raw.fileName,
+      mimeType: raw.mimeType,
+      fileSize: raw.fileSize,
+    });
+    if (!check.valid) {
+      setPhotoError(check.message);
+      return;
+    }
+
+    setAvatarUri(check.normalized.uri);
+    await handleUploadSelectedPhoto(check.normalized);
+  };
+
+  useEffect(() => {
+    setFullName(sanitizeEditableValue(initialProfile.fullName));
+    setEmail(sanitizeEditableValue(initialProfile.email));
+    setPhone(sanitizeEditableValue(initialProfile.phone));
+    setPreferredLanguage(
+      sanitizeEditableValue(initialProfile.preferredLanguage) || 'English'
+    );
+    setPrimaryRegion(sanitizeEditableValue(initialProfile.primaryRegion));
+    if (initialProfile.profileImage) {
+      setAvatarUri(initialProfile.profileImage);
+    }
+  }, [initialProfile]);
 
   const clearFieldError = (field: keyof FormErrors) => {
     if (errors[field]) {
@@ -81,16 +236,18 @@ export const EditProfileScreen: React.FC<EditProfileScreenProps> = ({
     }
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
+    if (isSaving) return;
+
     const trimmedName = fullName.trim();
     const trimmedEmail = email.trim();
     const trimmedPhone = phone.trim();
-    const trimmedRegion = primaryRegion.trim() || DEFAULT_OWNER_PROFILE.primaryRegion;
+    const trimmedRegion = primaryRegion.trim() || 'Not provided';
 
     const nextErrors: FormErrors = {};
 
-    if (!trimmedName) {
-      nextErrors.fullName = 'Full name is required.';
+    if (!trimmedName || trimmedName.length < 2) {
+      nextErrors.fullName = 'Full name must be at least 2 characters long.';
     }
 
     if (!trimmedEmail) {
@@ -109,13 +266,23 @@ export const EditProfileScreen: React.FC<EditProfileScreenProps> = ({
     }
 
     setErrors({});
-    onSave({
-      fullName: trimmedName,
-      email: trimmedEmail,
-      phone: trimmedPhone,
-      preferredLanguage,
-      primaryRegion: trimmedRegion,
-    });
+    setIsSaving(true);
+    try {
+      await onSave({
+        ...initialProfile,
+        fullName: trimmedName,
+        email: trimmedEmail,
+        phone: trimmedPhone,
+        preferredLanguage,
+        primaryRegion: trimmedRegion,
+      });
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to save profile changes.';
+      setErrors({ submit: msg });
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -186,13 +353,23 @@ export const EditProfileScreen: React.FC<EditProfileScreenProps> = ({
             <View style={styles.avatarSection}>
               <View style={styles.avatarOuterRing}>
                 <View style={styles.avatarInnerCircle}>
-                  <Ionicons name="person" size={38} color="#0056A2" />
+                  {avatarUri ? (
+                    <Image
+                      source={{ uri: avatarUri }}
+                      style={{ width: 76, height: 76, borderRadius: 38 }}
+                      resizeMode="cover"
+                    />
+                  ) : (
+                    <Ionicons name="person" size={38} color="#0056A2" />
+                  )}
                 </View>
 
                 <TouchableOpacity
                   style={styles.avatarCameraBadge}
                   activeOpacity={0.85}
-                  accessibilityLabel="Change profile photo"
+                  disabled={uploadingPhoto}
+                  onPress={() => handlePickProfilePhoto('camera')}
+                  accessibilityLabel="Take profile photo"
                 >
                   <Ionicons name="camera-outline" size={14} color="#ffffff" />
                 </TouchableOpacity>
@@ -200,16 +377,57 @@ export const EditProfileScreen: React.FC<EditProfileScreenProps> = ({
 
               <Text style={styles.avatarHelperTitle}>{fullName.trim() || 'Vehicle Owner'}</Text>
               <Text style={styles.avatarHelperText}>
-                Profile photo appears on authorized digital vehicle passports.
+                JPG, PNG, or WEBP up to 5 MB. Uploaded directly to your AutoCare 360 profile.
               </Text>
 
-              <TouchableOpacity
-                style={styles.changePhotoButton}
-                activeOpacity={0.8}
-              >
-                <Ionicons name="camera-outline" size={15} color="#0056A2" />
-                <Text style={styles.changePhotoButtonText}>Change photo</Text>
-              </TouchableOpacity>
+              <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
+                <TouchableOpacity
+                  style={styles.changePhotoButton}
+                  activeOpacity={0.8}
+                  disabled={uploadingPhoto}
+                  onPress={() => handlePickProfilePhoto('gallery')}
+                >
+                  {uploadingPhoto ? (
+                    <ActivityIndicator size="small" color="#0056A2" />
+                  ) : (
+                    <>
+                      <Ionicons name="images-outline" size={15} color="#0056A2" />
+                      <Text style={styles.changePhotoButtonText}>Choose photo</Text>
+                    </>
+                  )}
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.changePhotoButton}
+                  activeOpacity={0.8}
+                  disabled={uploadingPhoto}
+                  onPress={() => handlePickProfilePhoto('camera')}
+                >
+                  <Ionicons name="camera-outline" size={15} color="#0056A2" />
+                  <Text style={styles.changePhotoButtonText}>Camera</Text>
+                </TouchableOpacity>
+              </View>
+
+              {photoSuccess ? (
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#15803d', marginTop: 6 }}>
+                  {photoSuccess}
+                </Text>
+              ) : null}
+
+              {photoError ? (
+                <View style={{ alignItems: 'center', marginTop: 6, gap: 4 }}>
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: '#dc2626', textAlign: 'center' }}>
+                    {photoError}
+                  </Text>
+                  {photoSettingsNeeded ? (
+                    <TouchableOpacity onPress={() => Linking.openSettings()}>
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: '#0056A2' }}>
+                        Open Device Settings
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+              ) : null}
             </View>
           </View>
 
@@ -418,18 +636,29 @@ export const EditProfileScreen: React.FC<EditProfileScreenProps> = ({
 
           {/* 5. ACTION BUTTONS */}
           <View style={styles.actionsContainer}>
+            {errors.submit ? (
+              <View style={styles.inlineErrorRow}>
+                <Ionicons name="alert-circle-outline" size={14} color="#dc2626" />
+                <Text style={styles.inlineErrorText}>{errors.submit}</Text>
+              </View>
+            ) : null}
+
             <TouchableOpacity
-              style={styles.primaryButton}
+              style={[styles.primaryButton, isSaving ? { opacity: 0.7 } : null]}
               onPress={handleSave}
+              disabled={isSaving}
               activeOpacity={0.85}
             >
               <Ionicons name="checkmark-circle-outline" size={17} color="#ffffff" />
-              <Text style={styles.primaryButtonText}>Save changes</Text>
+              <Text style={styles.primaryButtonText}>
+                {isSaving ? 'Saving changes...' : 'Save changes'}
+              </Text>
             </TouchableOpacity>
 
             <TouchableOpacity
               style={styles.secondaryButton}
               onPress={onCancel}
+              disabled={isSaving}
               activeOpacity={0.8}
             >
               <Text style={styles.secondaryButtonText}>Cancel</Text>

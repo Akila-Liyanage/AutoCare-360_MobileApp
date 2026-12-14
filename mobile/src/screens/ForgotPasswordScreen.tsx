@@ -5,22 +5,25 @@ import {
   View,
   TextInput,
   TouchableOpacity,
+  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
   Image,
   Dimensions,
-  SafeAreaView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
+import { requestPasswordReset } from '../services/auth.service';
 
 const { width } = Dimensions.get('window');
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 interface ForgotPasswordScreenProps {
   initialIdentifier?: string;
   onNavigateToLogin: () => void;
-  onContinue: (identifier: string) => void;
+  onContinue: (payload: { email: string; message: string; devCode?: string }) => void;
 }
 
 export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
@@ -29,21 +32,39 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
   onContinue,
 }) => {
   const [contactInput, setContactInput] = useState<string>(initialIdentifier);
-  const [retainedContact, setRetainedContact] = useState<string>(initialIdentifier);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
-  const handleContinue = () => {
-    const trimmed = contactInput.trim();
+  const handleContinue = async () => {
+    if (isSubmitting) return;
 
-    if (!trimmed) {
-      setValidationError('Please enter your email address or phone number.');
+    const trimmed = contactInput.trim().toLowerCase();
+
+    if (!trimmed || !EMAIL_REGEX.test(trimmed)) {
+      setValidationError('Please enter a valid account email address.');
       return;
     }
 
     setValidationError(null);
     setContactInput(trimmed);
-    setRetainedContact(trimmed);
-    onContinue(trimmed);
+    setIsSubmitting(true);
+
+    try {
+      const result = await requestPasswordReset(trimmed);
+      onContinue({
+        email: trimmed,
+        message: result.message,
+        devCode: result.devCode,
+      });
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to send verification code. Please try again.';
+      setValidationError(msg);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -97,7 +118,7 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
               {/* Title & Explanatory Copy */}
               <Text style={styles.cardTitle}>Reset Password</Text>
               <Text style={styles.cardSubtitle}>
-                Enter the email address or phone number associated with your AutoCare 360 account to continue.
+                Enter the email address associated with your AutoCare 360 account to receive a 6-digit verification code.
               </Text>
 
               {/* Inline Validation Error */}
@@ -108,9 +129,9 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
                 </View>
               ) : null}
 
-              {/* Email / Phone Number Field */}
+              {/* Account Email Field */}
               <View style={styles.formGroup}>
-                <Text style={styles.inputLabel}>Email / Phone Number</Text>
+                <Text style={styles.inputLabel}>Account Email</Text>
                 <View
                   style={[
                     styles.inputWrapper,
@@ -125,7 +146,7 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
                   />
                   <TextInput
                     style={styles.textInput}
-                    placeholder="e.g. name@example.com or +94 77 123 4567"
+                    placeholder="e.g. name@example.com"
                     placeholderTextColor="#94a3b8"
                     value={contactInput}
                     onChangeText={(val) => {
@@ -138,20 +159,25 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
                     autoCorrect={false}
                     keyboardType="email-address"
                     returnKeyType="done"
+                    editable={!isSubmitting}
                     onSubmitEditing={handleContinue}
-                    accessibilityLabel="Email or Phone Number"
+                    accessibilityLabel="Account Email"
                   />
                 </View>
               </View>
 
               {/* Continue CTA Button */}
               <TouchableOpacity
-                style={styles.primaryButton}
+                style={[styles.primaryButton, isSubmitting ? styles.primaryButtonDisabled : null]}
                 onPress={handleContinue}
+                disabled={isSubmitting}
                 activeOpacity={0.85}
-                accessibilityState={{ selected: Boolean(retainedContact) }}
               >
-                <Text style={styles.primaryButtonText}>Continue</Text>
+                {isSubmitting ? (
+                  <ActivityIndicator color="#ffffff" size="small" />
+                ) : (
+                  <Text style={styles.primaryButtonText}>Send Verification Code</Text>
+                )}
               </TouchableOpacity>
             </View>
           </ScrollView>
@@ -325,6 +351,9 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.25,
     shadowRadius: 6,
     elevation: 3,
+  },
+  primaryButtonDisabled: {
+    opacity: 0.7,
   },
   primaryButtonText: {
     color: '#ffffff',

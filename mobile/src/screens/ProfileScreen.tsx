@@ -6,8 +6,8 @@ import {
   TouchableOpacity,
   ScrollView,
   Image,
-  SafeAreaView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { DEFAULT_OWNER_PROFILE, OwnerProfileData } from './EditProfileScreen';
 
@@ -59,7 +59,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
 
           <TouchableOpacity
             style={styles.headerIconButton}
-            onPress={onMenuPress ?? onLogoutPress}
+            onPress={() => onMenuPress?.()}
             activeOpacity={0.7}
             accessibilityLabel="Menu"
           >
@@ -101,7 +101,15 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
           <View style={styles.avatarSection}>
             <View style={styles.avatarOuterRing}>
               <View style={styles.avatarInnerCircle}>
-                <Ionicons name="person" size={38} color="#0056A2" />
+                {profile.profileImage ? (
+                  <Image
+                    source={{ uri: profile.profileImage }}
+                    style={{ width: 76, height: 76, borderRadius: 38 }}
+                    resizeMode="cover"
+                  />
+                ) : (
+                  <Ionicons name="person" size={38} color="#0056A2" />
+                )}
               </View>
 
               <TouchableOpacity
@@ -114,12 +122,14 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
               </TouchableOpacity>
             </View>
 
-            <Text style={styles.ownerName}>{profile.fullName}</Text>
-            <Text style={styles.ownerRoleSubtitle}>Verified vehicle owner</Text>
+            <Text style={styles.ownerName}>{profile.fullName || 'Not provided'}</Text>
+            <Text style={styles.ownerRoleSubtitle}>Vehicle owner account</Text>
 
             <View style={styles.identityVerifiedBadge}>
               <Ionicons name="shield-checkmark" size={13} color="#15803d" />
-              <Text style={styles.identityVerifiedBadgeText}>IDENTITY VERIFIED</Text>
+              <Text style={styles.identityVerifiedBadgeText}>
+                {(profile.status || 'active').toUpperCase()} ACCOUNT
+              </Text>
             </View>
           </View>
 
@@ -127,21 +137,23 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
 
           <View style={styles.infoRow}>
             <Text style={styles.infoLabel}>Owner ID</Text>
-            <Text style={styles.infoValueMono}>AC360-OW-20984</Text>
+            <Text style={styles.infoValueMono} numberOfLines={1}>
+              {profile.ownerId || 'Not provided'}
+            </Text>
           </View>
 
           <View style={styles.divider} />
 
           <View style={styles.infoRow}>
             <Text style={styles.infoLabel}>Member since</Text>
-            <Text style={styles.infoValue}>15 May 2026</Text>
+            <Text style={styles.infoValue}>{profile.memberSince || 'Not provided'}</Text>
           </View>
 
           <View style={styles.divider} />
 
           <View style={[styles.infoRow, styles.infoRowLast]}>
             <Text style={styles.infoLabel}>Primary region</Text>
-            <Text style={styles.infoValue}>{profile.primaryRegion}</Text>
+            <Text style={styles.infoValue}>{profile.primaryRegion || 'Not provided'}</Text>
           </View>
         </View>
 
@@ -149,47 +161,37 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Personal &amp; contact information</Text>
           <Text style={styles.cardSubtitle}>
-            Registration details used for owner verification and authorized sharing.
+            Registration details used for owner account identification.
           </Text>
 
           <View style={styles.divider} />
 
           <View style={styles.detailRow}>
             <Text style={styles.detailLabel}>Full name</Text>
-            <Text style={styles.detailValue}>{profile.fullName}</Text>
+            <Text style={styles.detailValue}>{profile.fullName || 'Not provided'}</Text>
           </View>
 
           <View style={styles.divider} />
 
           <View style={styles.detailRow}>
-            <View style={styles.detailTopLine}>
-              <Text style={styles.detailLabel}>Email address</Text>
-              <View style={styles.statusBadgeGreen}>
-                <Ionicons name="checkmark-circle" size={11} color="#15803d" />
-                <Text style={styles.statusBadgeGreenText}>VERIFIED</Text>
-              </View>
-            </View>
-            <Text style={styles.detailValue}>{profile.email}</Text>
+            <Text style={styles.detailLabel}>Email address</Text>
+            <Text style={styles.detailValue}>{profile.email || 'Not provided'}</Text>
           </View>
 
           <View style={styles.divider} />
 
           <View style={styles.detailRow}>
-            <View style={styles.detailTopLine}>
-              <Text style={styles.detailLabel}>Contact phone</Text>
-              <View style={styles.statusBadgeGreen}>
-                <Ionicons name="checkmark-circle" size={11} color="#15803d" />
-                <Text style={styles.statusBadgeGreenText}>VERIFIED</Text>
-              </View>
-            </View>
-            <Text style={styles.detailValue}>{profile.phone}</Text>
+            <Text style={styles.detailLabel}>Contact phone</Text>
+            <Text style={styles.detailValue}>{profile.phone || 'Not provided'}</Text>
           </View>
 
           <View style={styles.divider} />
 
           <View style={[styles.detailRow, styles.infoRowLast]}>
             <Text style={styles.detailLabel}>Preferred language</Text>
-            <Text style={styles.detailValue}>{profile.preferredLanguage}</Text>
+            <Text style={styles.detailValue}>
+              {profile.preferredLanguage || 'Not provided'}
+            </Text>
           </View>
         </View>
 
@@ -197,7 +199,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Account &amp; security</Text>
           <Text style={styles.cardSubtitle}>
-            Your owner identity is protected and cryptographically bound to each vehicle passport.
+            Manage your authenticated session and account security details.
           </Text>
 
           <TouchableOpacity
@@ -213,40 +215,28 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
 
           <View style={styles.detailRow}>
             <Text style={styles.detailLabel}>Password</Text>
-            <Text style={styles.detailValue}>Updated 18 Aug 2026</Text>
+            <Text style={styles.detailValue}>Managed by account auth</Text>
           </View>
 
           <View style={styles.divider} />
 
           <View style={styles.detailRow}>
-            <View style={styles.detailTopLine}>
-              <Text style={styles.detailLabel}>Two-factor authentication</Text>
-              <View style={styles.statusBadgeGreen}>
-                <Ionicons name="checkmark-circle" size={11} color="#15803d" />
-                <Text style={styles.statusBadgeGreenText}>ENABLED</Text>
-              </View>
-            </View>
-            <Text style={styles.detailValue}>Authenticator app</Text>
+            <Text style={styles.detailLabel}>Two-factor authentication</Text>
+            <Text style={styles.detailValue}>Not configured</Text>
           </View>
 
           <View style={styles.divider} />
 
           <View style={styles.detailRow}>
             <Text style={styles.detailLabel}>Last sign in</Text>
-            <Text style={styles.detailValue}>30 Sep 2026 · 09:42</Text>
+            <Text style={styles.detailValue}>Current session</Text>
           </View>
 
           <View style={styles.divider} />
 
           <View style={[styles.detailRow, styles.infoRowLast]}>
-            <View style={styles.detailTopLine}>
-              <Text style={styles.detailLabel}>Trusted devices</Text>
-              <View style={styles.statusBadgeGreen}>
-                <Ionicons name="shield-checkmark" size={11} color="#15803d" />
-                <Text style={styles.statusBadgeGreenText}>NO ALERTS</Text>
-              </View>
-            </View>
-            <Text style={styles.detailValue}>3 devices</Text>
+            <Text style={styles.detailLabel}>Trusted devices</Text>
+            <Text style={styles.detailValue}>Not provided</Text>
           </View>
         </View>
 

@@ -5,42 +5,51 @@ import {
   View,
   TextInput,
   TouchableOpacity,
+  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
   Image,
   Dimensions,
-  SafeAreaView,
   TextInputKeyPressEvent,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
+import { resendResetCode, verifyResetCode } from '../services/auth.service';
 
 const { width } = Dimensions.get('window');
-const CODE_LENGTH = 5;
+const CODE_LENGTH = 6;
+const RESEND_COOLDOWN_SECONDS = 60;
 
 interface VerifyCodeScreenProps {
   identifier: string;
-  initialCode?: string;
+  initialMessage?: string | null;
+  devCode?: string | null;
   onBack: () => void;
-  onContinue: (code: string) => void;
+  onContinue: (resetToken: string) => void;
 }
 
-const buildInitialDigits = (code?: string): string[] => {
-  const sanitized = (code || '').replace(/\D/g, '').slice(0, CODE_LENGTH);
-  return Array.from({ length: CODE_LENGTH }, (_, idx) => sanitized[idx] || '');
-};
+const buildEmptyDigits = (): string[] =>
+  Array.from({ length: CODE_LENGTH }, () => '');
 
 export const VerifyCodeScreen: React.FC<VerifyCodeScreenProps> = ({
   identifier,
-  initialCode,
+  initialMessage,
+  devCode,
   onBack,
   onContinue,
 }) => {
-  const [digits, setDigits] = useState<string[]>(() => buildInitialDigits(initialCode));
+  const [digits, setDigits] = useState<string[]>(buildEmptyDigits);
   const [focusedIndex, setFocusedIndex] = useState<number>(0);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [infoNotice, setInfoNotice] = useState<string | null>(initialMessage || null);
+  const [activeDevCode, setActiveDevCode] = useState<string | null>(devCode || null);
+  const [isVerifying, setIsVerifying] = useState<boolean>(false);
+  const [isResending, setIsResending] = useState<boolean>(false);
+  const [cooldownSeconds, setCooldownSeconds] = useState<number>(RESEND_COOLDOWN_SECONDS);
   const inputRefs = useRef<Array<React.ComponentRef<typeof TextInput> | null>>([]);
+  const isDevMode = typeof __DEV__ !== 'undefined' && __DEV__;
 
   useEffect(() => {
     const focusTimer = setTimeout(() => {
@@ -49,10 +58,31 @@ export const VerifyCodeScreen: React.FC<VerifyCodeScreenProps> = ({
     return () => clearTimeout(focusTimer);
   }, []);
 
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return;
+    const interval = setInterval(() => {
+      setCooldownSeconds((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [cooldownSeconds]);
+
   const handleDigitChange = (index: number, rawValue: string) => {
     const cleaned = rawValue.replace(/\D/g, '');
-    const digit = cleaned.slice(-1);
 
+    // Support pasting a full 6-digit OTP into a box
+    if (cleaned.length > 1) {
+      const nextDigits = buildEmptyDigits();
+      for (let i = 0; i < CODE_LENGTH; i++) {
+        nextDigits[i] = cleaned[i] || '';
+      }
+      setDigits(nextDigits);
+      if (validationError) setValidationError(null);
+      const focusTarget = Math.min(cleaned.length, CODE_LENGTH - 1);
+      inputRefs.current[focusTarget]?.focus();
+      return;
+    }
+
+    const digit = cleaned.slice(-1);
     const nextDigits = [...digits];
     nextDigits[index] = digit;
     setDigits(nextDigits);
@@ -75,16 +105,52 @@ export const VerifyCodeScreen: React.FC<VerifyCodeScreenProps> = ({
     }
   };
 
-  const handleContinue = () => {
+  const handleContinue = async () => {
+    if (isVerifying) return;
     const code = digits.join('');
 
     if (code.length < CODE_LENGTH) {
-      setValidationError('Please enter the 5-digit verification code.');
+      setValidationError('Please enter the 6-digit verification code.');
       return;
     }
 
     setValidationError(null);
-    onContinue(code);
+    setIsVerifying(true);
+    try {
+      const res = await verifyResetCode(identifier, code);
+      onContinue(res.resetToken);
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Invalid or expired verification code. Please try again.';
+      setValidationError(msg);
+    } finally {
+      setIsVerifying(false);
+    }
+  };
+
+  const handleResend = async () => {
+    if (isResending || cooldownSeconds > 0) return;
+
+    setValidationError(null);
+    setIsResending(true);
+    try {
+      const res = await resendResetCode(identifier);
+      setInfoNotice(res.message);
+      setActiveDevCode(res.devCode || null);
+      setDigits(buildEmptyDigits());
+      setCooldownSeconds(RESEND_COOLDOWN_SECONDS);
+      inputRefs.current[0]?.focus();
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to resend verification code right now.';
+      setValidationError(msg);
+    } finally {
+      setIsResending(false);
+    }
   };
 
   return (
@@ -146,6 +212,22 @@ export const VerifyCodeScreen: React.FC<VerifyCodeScreenProps> = ({
                 </Text>
               ) : null}
 
+              {/* Info / Dev-Only Code Banner */}
+              {infoNotice ? (
+                <View style={styles.infoBanner}>
+                  <Ionicons name="information-circle-outline" size={16} color="#0056A2" />
+                  <Text style={styles.infoText}>{infoNotice}</Text>
+                </View>
+              ) : null}
+
+              {isDevMode && activeDevCode ? (
+                <View style={styles.devCodeBanner}>
+                  <Text style={styles.devCodeText}>
+                    DEV OTP Code: {activeDevCode}
+                  </Text>
+                </View>
+              ) : null}
+
               {/* Inline Validation Error */}
               {validationError ? (
                 <View style={styles.errorBanner}>
@@ -154,7 +236,7 @@ export const VerifyCodeScreen: React.FC<VerifyCodeScreenProps> = ({
                 </View>
               ) : null}
 
-              {/* 5 Verification Code Boxes */}
+              {/* 6 Verification Code Boxes */}
               <View style={styles.codeRow}>
                 {digits.map((digit, index) => {
                   const isFocused = focusedIndex === index;
@@ -177,9 +259,10 @@ export const VerifyCodeScreen: React.FC<VerifyCodeScreenProps> = ({
                         setFocusedIndex((prev) => (prev === index ? -1 : prev))
                       }
                       keyboardType="number-pad"
-                      maxLength={1}
+                      maxLength={CODE_LENGTH}
                       autoFocus={index === 0}
                       selectTextOnFocus
+                      editable={!isVerifying}
                       textAlign="center"
                       returnKeyType={index === CODE_LENGTH - 1 ? 'done' : 'next'}
                       onSubmitEditing={
@@ -191,21 +274,38 @@ export const VerifyCodeScreen: React.FC<VerifyCodeScreenProps> = ({
                 })}
               </View>
 
-              {/* Resend Helper Text */}
-              <Text style={styles.resendHelperText}>
-                Not Received Yet?{' '}
-                <Text style={styles.resendHighlightText}>
-                  Resend After 59 Seconds
-                </Text>
-              </Text>
+              {/* Resend Action */}
+              <View style={styles.resendRow}>
+                <Text style={styles.resendHelperText}>Not received yet? </Text>
+                {cooldownSeconds > 0 ? (
+                  <Text style={styles.resendCooldownText}>
+                    Resend in {cooldownSeconds}s
+                  </Text>
+                ) : (
+                  <TouchableOpacity
+                    onPress={handleResend}
+                    disabled={isResending || isVerifying}
+                    activeOpacity={0.7}
+                  >
+                    <Text style={styles.resendHighlightText}>
+                      {isResending ? 'Resending...' : 'Resend code'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
 
               {/* Continue CTA Button */}
               <TouchableOpacity
-                style={styles.primaryButton}
+                style={[styles.primaryButton, isVerifying ? styles.primaryButtonDisabled : null]}
                 onPress={handleContinue}
+                disabled={isVerifying}
                 activeOpacity={0.85}
               >
-                <Text style={styles.primaryButtonText}>Continue</Text>
+                {isVerifying ? (
+                  <ActivityIndicator color="#ffffff" size="small" />
+                ) : (
+                  <Text style={styles.primaryButtonText}>Verify Code</Text>
+                )}
               </TouchableOpacity>
             </View>
           </ScrollView>
@@ -323,6 +423,39 @@ const styles = StyleSheet.create({
     color: '#0056A2',
     marginBottom: 18,
   },
+  infoBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#ebf5ff',
+    borderColor: '#bfdbfe',
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 8,
+    marginBottom: 12,
+    gap: 6,
+  },
+  infoText: {
+    color: '#004684',
+    fontSize: 11.5,
+    fontWeight: '500',
+    flex: 1,
+  },
+  devCodeBanner: {
+    backgroundColor: '#fffbeb',
+    borderColor: '#fde68a',
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    marginBottom: 12,
+    alignItems: 'center',
+  },
+  devCodeText: {
+    color: '#92400e',
+    fontSize: 12,
+    fontWeight: '700',
+  },
   errorBanner: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -344,18 +477,18 @@ const styles = StyleSheet.create({
   codeRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: 6,
     marginBottom: 16,
   },
   codeBox: {
     flex: 1,
-    height: 48,
+    height: 46,
     borderWidth: 1.2,
     borderColor: '#cbd5e1',
     borderRadius: 8,
     backgroundColor: '#ffffff',
     color: '#0f172a',
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: '700',
     padding: 0,
   },
@@ -366,15 +499,25 @@ const styles = StyleSheet.create({
   codeBoxError: {
     borderColor: '#dc2626',
   },
-  resendHelperText: {
-    fontSize: 11.5,
-    color: '#64748b',
-    textAlign: 'center',
+  resendRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
     marginBottom: 18,
   },
-  resendHighlightText: {
-    color: '#0056A2',
+  resendHelperText: {
+    fontSize: 12,
+    color: '#64748b',
+  },
+  resendCooldownText: {
+    fontSize: 12,
+    color: '#64748b',
     fontWeight: '600',
+  },
+  resendHighlightText: {
+    fontSize: 12,
+    color: '#0056A2',
+    fontWeight: '700',
   },
   primaryButton: {
     height: 44,
@@ -388,6 +531,9 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.25,
     shadowRadius: 6,
     elevation: 3,
+  },
+  primaryButtonDisabled: {
+    opacity: 0.7,
   },
   primaryButtonText: {
     color: '#ffffff',
