@@ -1,5 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
+  RefreshControl,
   StyleSheet,
   Text,
   View,
@@ -8,140 +10,33 @@ import {
   Pressable,
   ScrollView,
   Image,
-  SafeAreaView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { servicesService } from '../services/services.service';
+import { ApiError } from '../types/api.types';
+import {
+  formatLkr,
+  formatShortDate,
+  formatVehicleRefLabel,
+  ServiceRecord,
+} from '../types/domain.types';
 
-export type RecordFilter = 'All' | 'Service' | 'Inspection' | 'Maintenance' | 'Ownership';
+export type RecordFilter = 'All' | 'Verified Garage' | 'Self-Reported';
 
-type RecordCategory = Exclude<RecordFilter, 'All'>;
+const FILTER_OPTIONS: RecordFilter[] = ['All', 'Verified Garage', 'Self-Reported'];
 
-type VehicleRecordItem = {
-  id: string;
-  title: string;
-  vehicle: string;
-  date: string;
-  category: RecordCategory;
-  garage?: string;
-  mileage?: string;
-  amount?: string;
-  status: 'VERIFIED' | 'PASSED';
-};
-
-const FILTER_OPTIONS: RecordFilter[] = [
-  'All',
-  'Service',
-  'Inspection',
-  'Maintenance',
-  'Ownership',
-];
-
-const SUMMARY_METRICS: Array<{
-  label: string;
-  value: string;
-  accentColor: string;
-  icon: React.ComponentProps<typeof Ionicons>['name'];
-  iconBg: string;
-}> = [
-  {
-    label: 'Total Records',
-    value: '12',
-    accentColor: '#0056A2',
-    icon: 'document-text-outline',
-    iconBg: '#ebf5ff',
-  },
-  {
-    label: 'Verified Services',
-    value: '9',
-    accentColor: '#16a34a',
-    icon: 'construct-outline',
-    iconBg: '#f0fdf4',
-  },
-  {
-    label: 'Inspections',
-    value: '2',
-    accentColor: '#0891b2',
-    icon: 'clipboard-outline',
-    iconBg: '#e0f7fa',
-  },
-  {
-    label: 'Other Records',
-    value: '1',
-    accentColor: '#475569',
-    icon: 'shield-checkmark-outline',
-    iconBg: '#f1f5f9',
-  },
-];
-
-const STATIC_RECORDS: VehicleRecordItem[] = [
-  {
-    id: 'rec-1',
-    title: 'Annual safety & electronics diagnostics',
-    vehicle: 'Toyota Camry 2022',
-    date: '14 Aug 2026',
-    category: 'Service',
-    garage: 'Apex Tech Service Center',
-    mileage: '82,410 km',
-    amount: 'LKR 28,500',
-    status: 'VERIFIED',
-  },
-  {
-    id: 'rec-2',
-    title: 'Cabin filter & AC service',
-    vehicle: 'Toyota Camry 2022',
-    date: '12 Jul 2026',
-    category: 'Service',
-    garage: 'Apex Tech Service Center',
-    mileage: '80,840 km',
-    amount: 'LKR 12,000',
-    status: 'VERIFIED',
-  },
-  {
-    id: 'rec-3',
-    title: 'Tyre safety check & rotation',
-    vehicle: 'Honda CR-V 2020',
-    date: '04 May 2026',
-    category: 'Maintenance',
-    garage: 'Perera Auto Works',
-    mileage: '77,920 km',
-    amount: 'LKR 8,500',
-    status: 'VERIFIED',
-  },
-  {
-    id: 'rec-4',
-    title: 'Digital passport ownership verification',
-    vehicle: 'Tesla Model S Plaid',
-    date: '15 May 2026',
-    category: 'Ownership',
-    status: 'VERIFIED',
-  },
-  {
-    id: 'rec-5',
-    title: 'Vehicle inspection',
-    vehicle: 'Toyota Camry 2022',
-    date: '03 Mar 2026',
-    category: 'Inspection',
-    status: 'PASSED',
-  },
-];
-
-const getCategoryVisual = (
-  category: RecordCategory
+const getSourceVisual = (
+  recordSource: ServiceRecord['recordSource']
 ): {
   icon: React.ComponentProps<typeof Ionicons>['name'];
   color: string;
   bg: string;
 } => {
-  switch (category) {
-    case 'Service':
-      return { icon: 'construct-outline', color: '#0056A2', bg: '#ebf5ff' };
-    case 'Inspection':
-      return { icon: 'clipboard-outline', color: '#0891b2', bg: '#e0f7fa' };
-    case 'Maintenance':
-      return { icon: 'build-outline', color: '#0d9488', bg: '#f0fdfa' };
-    case 'Ownership':
-      return { icon: 'shield-checkmark-outline', color: '#16a34a', bg: '#f0fdf4' };
+  if (recordSource === 'verified_garage') {
+    return { icon: 'shield-checkmark-outline', color: '#16a34a', bg: '#f0fdf4' };
   }
+  return { icon: 'construct-outline', color: '#0056A2', bg: '#ebf5ff' };
 };
 
 export type RecordsScreenProps = {
@@ -149,6 +44,7 @@ export type RecordsScreenProps = {
   onVehiclesPress: () => void;
   onProfilePress: () => void;
   onMaintenanceHistoryPress?: () => void;
+  onAddManualServicePress?: () => void;
   onTransferRecordsPress?: () => void;
   onExpenseTrackingPress?: () => void;
   onNotificationsPress?: () => void;
@@ -160,21 +56,96 @@ export const RecordsScreen: React.FC<RecordsScreenProps> = ({
   onVehiclesPress,
   onProfilePress,
   onMaintenanceHistoryPress,
+  onAddManualServicePress,
   onTransferRecordsPress,
   onExpenseTrackingPress,
   onNotificationsPress,
   onMenuPress,
 }) => {
+  const [records, setRecords] = useState<ServiceRecord[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [selectedFilter, setSelectedFilter] = useState<RecordFilter>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
+
+  const loadRecords = useCallback(async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
+    setErrorMsg(null);
+    try {
+      const list = await servicesService.getServices();
+      setRecords(list);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to load service records right now.'
+      );
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadRecords(false);
+  }, [loadRecords]);
+
+  const summaryMetrics = useMemo(() => {
+    const verifiedCount = records.filter(
+      (r) => r.recordSource === 'verified_garage'
+    ).length;
+    const selfCount = records.filter(
+      (r) => r.recordSource !== 'verified_garage'
+    ).length;
+    const totalSpend = records.reduce((sum, r) => sum + (Number(r.totalCost) || 0), 0);
+    return [
+      {
+        label: 'Total Records',
+        value: String(records.length),
+        accentColor: '#0056A2',
+        icon: 'document-text-outline' as const,
+        iconBg: '#ebf5ff',
+      },
+      {
+        label: 'Verified Garages',
+        value: String(verifiedCount),
+        accentColor: '#16a34a',
+        icon: 'shield-checkmark-outline' as const,
+        iconBg: '#f0fdf4',
+      },
+      {
+        label: 'Self-Reported',
+        value: String(selfCount),
+        accentColor: '#0891b2',
+        icon: 'person-outline' as const,
+        iconBg: '#e0f7fa',
+      },
+      {
+        label: 'Logged Spend',
+        value: formatLkr(totalSpend),
+        accentColor: '#475569',
+        icon: 'wallet-outline' as const,
+        iconBg: '#f1f5f9',
+      },
+    ];
+  }, [records]);
 
   const filteredRecords = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase();
 
-    return STATIC_RECORDS.filter((record) => {
-      const matchesFilter =
-        selectedFilter === 'All' || record.category === selectedFilter;
-      if (!matchesFilter) {
+    return records.filter((record) => {
+      if (
+        selectedFilter === 'Verified Garage' &&
+        record.recordSource !== 'verified_garage'
+      ) {
+        return false;
+      }
+      if (
+        selectedFilter === 'Self-Reported' &&
+        record.recordSource === 'verified_garage'
+      ) {
         return false;
       }
 
@@ -182,14 +153,22 @@ export const RecordsScreen: React.FC<RecordsScreenProps> = ({
         return true;
       }
 
+      const vehicleLabel = formatVehicleRefLabel(record.vehicleId).toLowerCase();
+      const garageLabel = (
+        record.garageName ||
+        (record.garageId && typeof record.garageId === 'object'
+          ? record.garageId.workshopName || record.garageId.fullName || ''
+          : '')
+      ).toLowerCase();
+
       return (
-        record.title.toLowerCase().includes(normalizedQuery) ||
-        record.vehicle.toLowerCase().includes(normalizedQuery) ||
-        (record.garage?.toLowerCase().includes(normalizedQuery) ?? false) ||
-        record.category.toLowerCase().includes(normalizedQuery)
+        record.serviceType.toLowerCase().includes(normalizedQuery) ||
+        record.workPerformed.toLowerCase().includes(normalizedQuery) ||
+        vehicleLabel.includes(normalizedQuery) ||
+        garageLabel.includes(normalizedQuery)
       );
     });
-  }, [selectedFilter, searchQuery]);
+  }, [records, selectedFilter, searchQuery]);
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -231,6 +210,13 @@ export const RecordsScreen: React.FC<RecordsScreenProps> = ({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => loadRecords(true)}
+            tintColor="#0056A2"
+          />
+        }
       >
         {/* 2. PAGE INTRO */}
         <View style={styles.pageHeaderSection}>
@@ -253,6 +239,19 @@ export const RecordsScreen: React.FC<RecordsScreenProps> = ({
           </Text>
 
           <View style={styles.secondaryActionsRow}>
+            {onAddManualServicePress ? (
+              <TouchableOpacity
+                style={styles.transferSecondaryButton}
+                onPress={onAddManualServicePress}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="add-circle-outline" size={14} color="#0056A2" />
+                <Text style={styles.transferSecondaryButtonText}>
+                  Add manual service
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+
             <TouchableOpacity
               style={styles.transferSecondaryButton}
               onPress={() => onTransferRecordsPress?.()}
@@ -279,7 +278,7 @@ export const RecordsScreen: React.FC<RecordsScreenProps> = ({
 
         {/* 3. SUMMARY CARDS (2x2 COMPACT GRID) */}
         <View style={styles.summaryGrid}>
-          {SUMMARY_METRICS.map((metric) => (
+          {summaryMetrics.map((metric) => (
             <View key={metric.label} style={styles.summaryCard}>
               <View style={styles.summaryTopRow}>
                 <View style={[styles.summaryIconBox, { backgroundColor: metric.iconBg }]}>
@@ -351,33 +350,77 @@ export const RecordsScreen: React.FC<RecordsScreenProps> = ({
           })}
         </ScrollView>
 
-        {/* 6. RECORD LIST */}
-        {filteredRecords.length === 0 ? (
+        {/* 6. LOADING / ERROR / RECORD LIST */}
+        {loading ? (
+          <View style={styles.emptyCard}>
+            <ActivityIndicator size="large" color="#0056A2" />
+            <Text style={styles.emptySubtitle}>Loading vehicle records...</Text>
+          </View>
+        ) : errorMsg ? (
+          <View style={styles.emptyCard}>
+            <View style={styles.emptyIconCircle}>
+              <Ionicons name="alert-circle-outline" size={28} color="#dc2626" />
+            </View>
+            <Text style={styles.emptyTitle}>Could not load records</Text>
+            <Text style={styles.emptySubtitle}>{errorMsg}</Text>
+            <TouchableOpacity
+              style={styles.resetButton}
+              onPress={() => loadRecords(false)}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.resetButtonText}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : filteredRecords.length === 0 ? (
           <View style={styles.emptyCard}>
             <View style={styles.emptyIconCircle}>
               <Ionicons name="document-text-outline" size={28} color="#0056A2" />
             </View>
-            <Text style={styles.emptyTitle}>No matching records found.</Text>
-            <Text style={styles.emptySubtitle}>
-              Try a different keyword or switch back to All records.
+            <Text style={styles.emptyTitle}>
+              {records.length === 0
+                ? 'No service records yet.'
+                : 'No matching records found.'}
             </Text>
-            <TouchableOpacity
-              style={styles.resetButton}
-              onPress={() => {
-                setSelectedFilter('All');
-                setSearchQuery('');
-              }}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.resetButtonText}>Reset filters</Text>
-            </TouchableOpacity>
+            <Text style={styles.emptySubtitle}>
+              {records.length === 0
+                ? 'Verified garage services and your own manual entries will appear here.'
+                : 'Try a different keyword or switch back to All records.'}
+            </Text>
+            {records.length > 0 ? (
+              <TouchableOpacity
+                style={styles.resetButton}
+                onPress={() => {
+                  setSelectedFilter('All');
+                  setSearchQuery('');
+                }}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.resetButtonText}>Reset filters</Text>
+              </TouchableOpacity>
+            ) : onAddManualServicePress ? (
+              <TouchableOpacity
+                style={styles.resetButton}
+                onPress={onAddManualServicePress}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.resetButtonText}>Add manual service</Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
         ) : (
           <View style={styles.recordsList}>
             {filteredRecords.map((record) => {
-              const visual = getCategoryVisual(record.category);
+              const isVerified = record.recordSource === 'verified_garage';
+              const visual = getSourceVisual(record.recordSource);
+              const vehicleLabel = formatVehicleRefLabel(record.vehicleId);
+              const garageLabel =
+                record.garageName ||
+                (record.garageId && typeof record.garageId === 'object'
+                  ? record.garageId.workshopName || record.garageId.fullName
+                  : undefined) ||
+                (isVerified ? 'Verified Garage' : 'Owner Self-Reported');
               return (
-                <View key={record.id} style={styles.recordCard}>
+                <View key={record._id} style={styles.recordCard}>
                   {/* Top row: Icon + Title + Status Badge */}
                   <View style={styles.recordTopRow}>
                     <View style={[styles.recordIconBox, { backgroundColor: visual.bg }]}>
@@ -386,59 +429,70 @@ export const RecordsScreen: React.FC<RecordsScreenProps> = ({
 
                     <View style={styles.recordHeaderTextCol}>
                       <View style={styles.recordTitleBadgeRow}>
-                        <Text style={styles.recordTitle}>{record.title}</Text>
-                        <View style={styles.statusBadgeGreen}>
-                          <Ionicons name="checkmark-circle" size={10} color="#15803d" />
-                          <Text style={styles.statusBadgeGreenText}>{record.status}</Text>
+                        <Text style={styles.recordTitle}>{record.serviceType}</Text>
+                        <View
+                          style={[
+                            styles.statusBadgeGreen,
+                            !isVerified
+                              ? { backgroundColor: '#fffbeb', borderColor: '#fde68a' }
+                              : null,
+                          ]}
+                        >
+                          <Ionicons
+                            name={isVerified ? 'checkmark-circle' : 'person-outline'}
+                            size={10}
+                            color={isVerified ? '#15803d' : '#b45309'}
+                          />
+                          <Text
+                            style={[
+                              styles.statusBadgeGreenText,
+                              !isVerified ? { color: '#b45309' } : null,
+                            ]}
+                          >
+                            {isVerified ? 'VERIFIED' : 'SELF-REPORTED'}
+                          </Text>
                         </View>
                       </View>
 
                       <View style={styles.vehicleRow}>
                         <Ionicons name="car-outline" size={13} color="#0056A2" />
-                        <Text style={styles.vehicleText}>{record.vehicle}</Text>
+                        <Text style={styles.vehicleText}>{vehicleLabel}</Text>
                       </View>
                     </View>
                   </View>
 
                   <View style={styles.divider} />
 
-                  {/* Middle metadata: Date + Garage / Type */}
+                  {/* Middle metadata: Date + Garage */}
                   <View style={styles.metaGrid}>
                     <View style={styles.metaPair}>
                       <Text style={styles.metaLabel}>Date</Text>
-                      <Text style={styles.metaValue}>{record.date}</Text>
+                      <Text style={styles.metaValue}>
+                        {formatShortDate(record.serviceDate)}
+                      </Text>
                     </View>
 
                     <View style={styles.metaPairRight}>
-                      <Text style={styles.metaLabel}>
-                        {record.garage ? 'Garage' : 'Type'}
-                      </Text>
+                      <Text style={styles.metaLabel}>Source</Text>
                       <Text style={styles.metaValueRight} numberOfLines={2}>
-                        {record.garage || record.category}
+                        {garageLabel}
                       </Text>
                     </View>
                   </View>
 
-                  {/* Optional Mileage / Amount Footer */}
-                  {record.mileage || record.amount ? (
-                    <>
-                      <View style={styles.divider} />
-                      <View style={styles.footerRow}>
-                        {record.mileage ? (
-                          <View style={styles.mileagePill}>
-                            <Ionicons name="speedometer-outline" size={13} color="#475569" />
-                            <Text style={styles.mileageText}>{record.mileage}</Text>
-                          </View>
-                        ) : (
-                          <View />
-                        )}
+                  <View style={styles.divider} />
+                  <View style={styles.footerRow}>
+                    <View style={styles.mileagePill}>
+                      <Ionicons name="speedometer-outline" size={13} color="#475569" />
+                      <Text style={styles.mileageText}>
+                        {record.mileage.toLocaleString()} km
+                      </Text>
+                    </View>
 
-                        {record.amount ? (
-                          <Text style={styles.amountText}>{record.amount}</Text>
-                        ) : null}
-                      </View>
-                    </>
-                  ) : null}
+                    <Text style={styles.amountText}>
+                      {formatLkr(record.totalCost)}
+                    </Text>
+                  </View>
                 </View>
               );
             })}

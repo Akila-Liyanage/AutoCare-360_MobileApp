@@ -1,15 +1,31 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
+  Image,
+  KeyboardAvoidingView,
+  Platform,
+  RefreshControl,
+  ScrollView,
   StyleSheet,
   Text,
-  View,
+  TextInput,
   TouchableOpacity,
-  ScrollView,
-  Image,
-  SafeAreaView,
+  View,
 } from 'react-native';
-import { LinearGradient } from 'expo-linear-gradient';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import {
+  DocumentPreviewData,
+  DocumentPreviewModal,
+} from '../components/DocumentPreviewModal';
+import { servicesService } from '../services/services.service';
+import { ApiError } from '../types/api.types';
+import {
+  formatLkr,
+  formatShortDate,
+  formatVehicleRefLabel,
+  ServiceRecord,
+} from '../types/domain.types';
 
 export type GarageServiceRecordStatus = 'committed' | 'pending';
 
@@ -21,11 +37,13 @@ export type GarageServiceRecordPart = {
 export type GarageServiceRecordDocument = {
   id: string;
   fileName: string;
+  fileUrl?: string;
   label: string;
 };
 
 export type GarageServiceRecord = {
   id: string;
+  vehicleId?: string;
   recordCode: string;
   vehicleModel: string;
   registration: string;
@@ -43,7 +61,62 @@ export type GarageServiceRecord = {
   documents: GarageServiceRecordDocument[];
 };
 
+export const serviceRecordToGarageDetail = (
+  r: ServiceRecord
+): GarageServiceRecord => {
+  const vehObj =
+    r.vehicleId && typeof r.vehicleId === 'object' ? r.vehicleId : undefined;
+  const reg = vehObj?.registrationNumber || 'Registered Vehicle';
+  const model = vehObj
+    ? `${vehObj.manufacturer || ''} ${vehObj.model || ''}`.trim() || reg
+    : 'Customer Vehicle';
+  const docs: GarageServiceRecordDocument[] = [];
+  if (r.invoiceUrl) {
+    docs.push({
+      id: `${r._id}-inv`,
+      fileName: r.invoiceUrl.split('/').pop() || 'service-invoice.pdf',
+      fileUrl: r.invoiceUrl,
+      label: r.invoiceNumber ? `Invoice #${r.invoiceNumber}` : 'Service Invoice',
+    });
+  }
+  if (Array.isArray(r.serviceImages)) {
+    r.serviceImages.forEach((imgUrl, idx) => {
+      if (imgUrl) {
+        docs.push({
+          id: `${r._id}-img-${idx}`,
+          fileName: imgUrl.split('/').pop() || `service-photo-${idx + 1}.jpg`,
+          fileUrl: imgUrl,
+          label: `Service Photo #${idx + 1}`,
+        });
+      }
+    });
+  }
+  return {
+    id: r._id,
+    vehicleId: typeof r.vehicleId === 'string' ? r.vehicleId : vehObj?._id,
+    recordCode: r._id.slice(-8).toUpperCase(),
+    vehicleModel: model,
+    registration: reg,
+    odometer: `${(r.mileage || 0).toLocaleString()} km`,
+    serviceTitle: r.serviceType,
+    serviceDate: formatShortDate(r.serviceDate),
+    garage: r.garageName || 'Verified Workshop',
+    technician: r.technicianName || 'Not specified',
+    status: r.verificationStatus === 'verified' ? 'committed' : 'pending',
+    labourCost: formatLkr(r.labourCost),
+    partsCost: formatLkr(r.partsCost),
+    totalCost: formatLkr(r.totalCost),
+    workItems: [r.workPerformed].filter(Boolean),
+    partsReplaced: (r.partsReplaced || []).map((name) => ({
+      name,
+      badge: 'Replaced',
+    })),
+    documents: docs,
+  };
+};
+
 export interface GarageServiceRecordDetailScreenProps {
+  recordId?: string | null;
   record?: GarageServiceRecord | null;
   onBackPress?: () => void;
   onNotificationsPress?: () => void;
@@ -57,130 +130,14 @@ export interface GarageServiceRecordDetailScreenProps {
   onBillingPress?: () => void;
 }
 
-export const GARAGE_SERVICE_RECORDS: GarageServiceRecord[] = [
-  {
-    id: 'entry-wp-abc-1234',
-    recordCode: 'SRV-2026-0921',
-    vehicleModel: 'Toyota Aqua',
-    registration: 'WP ABC-1234',
-    odometer: '85,240 km',
-    serviceTitle: 'Engine Oil & Filter Swap',
-    serviceDate: '21 Sep 2026',
-    garage: 'Perera Auto Works',
-    technician: 'Indika Perera · TEC-2051',
-    status: 'committed',
-    labourCost: 'LKR 18,500',
-    partsCost: 'LKR 64,900',
-    totalCost: 'LKR 83,400',
-    workItems: [
-      'Engine oil replaced',
-      'Oil filter replaced',
-      'Air filter inspected',
-      'Cooling system inspected',
-      'Odometer verified',
-    ],
-    partsReplaced: [
-      { name: 'Toyota 0W-20 synthetic oil', badge: 'OEM' },
-      { name: 'Oil filter', badge: 'OEM' },
-      { name: 'Air filter', badge: 'Approved' },
-    ],
-    documents: [
-      { id: 'doc-inv-0921', fileName: 'invoice-0921.pdf', label: 'Invoice' },
-      {
-        id: 'doc-insp-0921',
-        fileName: 'inspection-report.pdf',
-        label: 'Inspection report',
-      },
-    ],
-  },
-  {
-    id: 'entry-wp-cas-9988',
-    recordCode: 'SRV-2026-0918',
-    vehicleModel: 'Honda Vezel',
-    registration: 'WP CAS-9988',
-    odometer: '112,450 km',
-    serviceTitle: 'Dual Clutch Fluid Replacement',
-    serviceDate: '18 Sep 2026',
-    garage: 'Perera Auto Works',
-    technician: 'Chamara Silva · TEC-2084',
-    status: 'committed',
-    labourCost: 'LKR 22,000',
-    partsCost: 'LKR 48,500',
-    totalCost: 'LKR 70,500',
-    workItems: [
-      'Dual clutch fluid drained and refilled',
-      'Clutch actuator pressure checked',
-      'Transmission lines inspected for leaks',
-      'Road test and gear shift check completed',
-      'Odometer verified',
-    ],
-    partsReplaced: [
-      { name: 'Honda i-DCD dual clutch fluid', badge: 'OEM' },
-      { name: 'Drain plug crush washer', badge: 'OEM' },
-      { name: 'Transmission breather seal', badge: 'Approved' },
-    ],
-    documents: [
-      { id: 'doc-inv-0918', fileName: 'invoice-0918.pdf', label: 'Invoice' },
-      {
-        id: 'doc-insp-0918',
-        fileName: 'inspection-report.pdf',
-        label: 'Inspection report',
-      },
-    ],
-  },
-  {
-    id: 'entry-wp-cad-1212',
-    recordCode: 'SRV-2026-0915',
-    vehicleModel: 'Suzuki Wagon R',
-    registration: 'WP CAD-1212',
-    odometer: '42,100 km',
-    serviceTitle: 'Spark Plug Configuration',
-    serviceDate: '15 Sep 2026',
-    garage: 'Perera Auto Works',
-    technician: 'Nuwan Bandara · TEC-2109',
-    status: 'pending',
-    labourCost: 'LKR 9,500',
-    partsCost: 'LKR 18,900',
-    totalCost: 'LKR 28,400',
-    workItems: [
-      'Ignition coils removed and inspected',
-      'Iridium spark plugs replaced and gapped',
-      'Idle RPM stability verified',
-      'OBD misfire check completed',
-      'Odometer verified',
-    ],
-    partsReplaced: [
-      { name: 'NGK Iridium spark plug set', badge: 'OEM' },
-      { name: 'Ignition coil boot seals', badge: 'Approved' },
-    ],
-    documents: [
-      { id: 'doc-inv-0915', fileName: 'invoice-0915.pdf', label: 'Invoice' },
-      {
-        id: 'doc-insp-0915',
-        fileName: 'inspection-report.pdf',
-        label: 'Inspection report',
-      },
-    ],
-  },
-];
-
-export function findGarageServiceRecordById(
-  entryId: string
-): GarageServiceRecord {
-  return (
-    GARAGE_SERVICE_RECORDS.find((entry) => entry.id === entryId) ??
-    GARAGE_SERVICE_RECORDS[0]
-  );
-}
-
 export const GarageServiceRecordDetailScreen: React.FC<
   GarageServiceRecordDetailScreenProps
 > = ({
-  record,
+  recordId,
+  record: initialRecord,
   onBackPress,
   onNotificationsPress,
   onMenuPress,
-  onViewDocumentPress,
   onViewVehiclePassportPress,
   onAddAnotherRecordPress,
   onGaragePress,
@@ -188,41 +145,80 @@ export const GarageServiceRecordDetailScreen: React.FC<
   onJobsPress,
   onBillingPress,
 }) => {
-  const activeRecord = record ?? GARAGE_SERVICE_RECORDS[0];
-  const isCommitted = activeRecord.status === 'committed';
-  const statusLabel = isCommitted ? 'Committed' : 'Pending SMS code';
+  const [liveRecord, setLiveRecord] = useState<ServiceRecord | null>(null);
+  const [displayRecord, setDisplayRecord] = useState<GarageServiceRecord | null>(
+    initialRecord ?? null
+  );
+  const [loading, setLoading] = useState<boolean>(Boolean(recordId || initialRecord?.id));
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<DocumentPreviewData | null>(null);
 
-  const detailRows: Array<{ label: string; value: string; accentColor?: string }> = [
-    { label: 'Service date', value: activeRecord.serviceDate },
-    { label: 'Garage', value: activeRecord.garage },
-    { label: 'Technician', value: activeRecord.technician },
-    { label: 'Odometer', value: activeRecord.odometer },
-    { label: 'Record ID', value: activeRecord.recordCode },
-    {
-      label: 'Status',
-      value: statusLabel,
-      accentColor: isCommitted ? '#15803d' : '#b45309',
-    },
-  ];
+  const [editingNotes, setEditingNotes] = useState<boolean>(false);
+  const [notesInput, setNotesInput] = useState<string>('');
+  const [savingNotes, setSavingNotes] = useState<boolean>(false);
 
-  const verificationRows: Array<{
-    label: string;
-    value: string;
-    isPositive: boolean;
-  }> = [
-    { label: 'Garage identity', value: 'Verified', isPositive: true },
-    { label: 'Technician identity', value: 'Verified', isPositive: true },
-    { label: 'Odometer sequence', value: 'Consistent', isPositive: true },
-    {
-      label: 'Owner authorization',
-      value: isCommitted ? 'Confirmed' : 'Pending SMS code',
-      isPositive: isCommitted,
+  const targetId = recordId || initialRecord?.id;
+
+  const loadRecord = useCallback(
+    async (isRefresh = false) => {
+      if (!targetId) {
+        setLoading(false);
+        return;
+      }
+      if (isRefresh) setRefreshing(true);
+      else setLoading(true);
+      setErrorMsg(null);
+      try {
+        const res = await servicesService.getServiceById(targetId);
+        setLiveRecord(res);
+        setDisplayRecord(serviceRecordToGarageDetail(res));
+        setNotesInput(res.notes || '');
+      } catch (err) {
+        setErrorMsg(
+          err instanceof ApiError
+            ? err.message
+            : 'Unable to load service record details.'
+        );
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
     },
-  ];
+    [targetId]
+  );
+
+  useEffect(() => {
+    loadRecord(false);
+  }, [loadRecord]);
+
+  const handleUpdateNotes = async () => {
+    if (!targetId || savingNotes) return;
+    setSavingNotes(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const updated = await servicesService.updateServiceRecord(targetId, {
+        notes: notesInput.trim(),
+      });
+      setLiveRecord(updated);
+      setDisplayRecord(serviceRecordToGarageDetail(updated));
+      setEditingNotes(false);
+      setSuccessMsg('Service record notes updated.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to update service record.'
+      );
+    } finally {
+      setSavingNotes(false);
+    }
+  };
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* 1. HEADER */}
       <View style={styles.headerBar}>
         <Image
           source={require('../../assets/autocare-logo.png')}
@@ -231,379 +227,236 @@ export const GarageServiceRecordDetailScreen: React.FC<
           accessible
           accessibilityLabel="AutoCare 360 Logo"
         />
-
         <View style={styles.headerActions}>
           <TouchableOpacity
             style={styles.headerIconButton}
             onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
           >
             <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
           </TouchableOpacity>
-
           <TouchableOpacity
             style={styles.headerIconButton}
             onPress={() => onMenuPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Menu"
           >
             <Ionicons name="menu-outline" size={24} color="#0f172a" />
           </TouchableOpacity>
         </View>
       </View>
 
-      {/* SCROLLABLE BODY */}
-      <ScrollView
-        style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        {/* 2. BACK + PAGE INTRO */}
-        <TouchableOpacity
-          style={styles.backButton}
-          onPress={() => onBackPress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Back to Garage Overview"
+        <ScrollView
+          style={styles.scrollView}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => loadRecord(true)}
+              tintColor="#0056A2"
+            />
+          }
         >
+        <TouchableOpacity style={styles.backBtn} onPress={() => onBackPress?.()}>
           <Ionicons name="chevron-back" size={18} color="#0056A2" />
-          <Text style={styles.backButtonText}>Back</Text>
+          <Text style={styles.backBtnText}>Back</Text>
         </TouchableOpacity>
 
-        <View style={styles.pageIntro}>
-          <Text style={styles.eyebrow}>GARAGE / SERVICE RECORD</Text>
-          <Text style={styles.pageTitle}>Service record</Text>
-          <Text style={styles.pageSubtitle}>
-            Verified maintenance details, work performed and service costs.
-          </Text>
-        </View>
-
-        {/* 3. SERVICE HERO CARD */}
-        <LinearGradient
-          colors={['#003566', '#004684', '#0056A2']}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={styles.heroCard}
-        >
-          <View style={styles.heroTopRow}>
-            <View
-              style={[
-                styles.heroStatusPill,
-                isCommitted
-                  ? styles.heroStatusPillCommitted
-                  : styles.heroStatusPillPending,
-              ]}
-            >
-              <Ionicons
-                name={isCommitted ? 'checkmark-circle' : 'time-outline'}
-                size={13}
-                color={isCommitted ? '#15803d' : '#b45309'}
-              />
-              <Text
-                style={[
-                  styles.heroStatusPillText,
-                  isCommitted
-                    ? styles.heroStatusTextCommitted
-                    : styles.heroStatusTextPending,
-                ]}
-              >
-                {statusLabel}
-              </Text>
-            </View>
-
-            <View style={styles.heroBadgeIcon}>
-              <Ionicons name="clipboard-outline" size={18} color="#bae6fd" />
-            </View>
+        {successMsg ? (
+          <View style={styles.successBanner}>
+            <Ionicons name="checkmark-circle" size={16} color="#15803d" />
+            <Text style={styles.successBannerText}>{successMsg}</Text>
           </View>
+        ) : null}
 
-          <Text style={styles.heroVehicle}>{activeRecord.vehicleModel}</Text>
-          <Text style={styles.heroRegistration}>
-            {activeRecord.registration}
-          </Text>
-
-          <View style={styles.heroMetaBox}>
-            <View style={styles.heroMetaRow}>
-              <Ionicons name="build-outline" size={14} color="#bae6fd" />
-              <Text style={styles.heroMetaText}>
-                {activeRecord.serviceTitle}
-              </Text>
-            </View>
-            <View style={styles.heroMetaRow}>
-              <Ionicons name="speedometer-outline" size={14} color="#86efac" />
-              <Text style={styles.heroMetaText}>{activeRecord.odometer}</Text>
-            </View>
+        {loading ? (
+          <View style={styles.stateCard}>
+            <ActivityIndicator size="large" color="#0056A2" />
+            <Text style={styles.stateText}>Loading service record...</Text>
           </View>
-        </LinearGradient>
-
-        {/* 4. SERVICE DETAILS CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="document-text-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Service details</Text>
+        ) : errorMsg && !displayRecord ? (
+          <View style={styles.stateCard}>
+            <Ionicons name="alert-circle-outline" size={28} color="#dc2626" />
+            <Text style={styles.stateTitle}>Could not load service record</Text>
+            <Text style={styles.stateText}>{errorMsg}</Text>
+            <TouchableOpacity style={styles.primaryBtn} onPress={() => loadRecord(false)}>
+              <Text style={styles.primaryBtnText}>Retry</Text>
+            </TouchableOpacity>
           </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.detailsList}>
-            {detailRows.map((row) => (
-              <View key={row.label} style={styles.detailRow}>
-                <Text style={styles.detailLabel}>{row.label}</Text>
-                <Text
-                  style={[
-                    styles.detailValue,
-                    row.accentColor ? { color: row.accentColor } : null,
-                  ]}
-                >
-                  {row.value}
-                </Text>
-              </View>
-            ))}
+        ) : !displayRecord ? (
+          <View style={styles.stateCard}>
+            <Text style={styles.stateTitle}>No record selected</Text>
+            <Text style={styles.stateText}>
+              Select a service record from your dashboard or vehicle history.
+            </Text>
           </View>
-        </View>
-
-        {/* 5. WORK PERFORMED CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="checkmark-done-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Work performed</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.checklist}>
-            {activeRecord.workItems.map((item) => (
-              <View key={item} style={styles.checklistRow}>
-                <Ionicons name="checkmark-circle" size={16} color="#16a34a" />
-                <Text style={styles.checklistText}>{item}</Text>
-              </View>
-            ))}
-          </View>
-        </View>
-
-        {/* 6. PARTS REPLACED CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="cube-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Parts replaced</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.partsList}>
-            {activeRecord.partsReplaced.map((part, idx) => (
-              <View key={part.name}>
-                <View style={styles.partRow}>
-                  <Text style={styles.partName}>{part.name}</Text>
-                  <View style={styles.partBadge}>
-                    <Text style={styles.partBadgeText}>{part.badge}</Text>
-                  </View>
+        ) : (
+          <>
+            <View style={styles.card}>
+              <View style={styles.topRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.eyebrow}>RECORD #{displayRecord.recordCode}</Text>
+                  <Text style={styles.title}>{displayRecord.serviceTitle}</Text>
+                  <Text style={styles.subtitle}>
+                    {displayRecord.registration} · {displayRecord.vehicleModel}
+                  </Text>
                 </View>
-                {idx < activeRecord.partsReplaced.length - 1 ? (
-                  <View style={styles.rowDivider} />
-                ) : null}
-              </View>
-            ))}
-          </View>
-        </View>
-
-        {/* 7. SERVICE COSTS CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="calculator-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Service costs</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.costsList}>
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLabel}>Labour</Text>
-              <Text style={styles.detailValue}>{activeRecord.labourCost}</Text>
-            </View>
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLabel}>Parts</Text>
-              <Text style={styles.detailValue}>{activeRecord.partsCost}</Text>
-            </View>
-          </View>
-
-          <View style={styles.totalBox}>
-            <Text style={styles.totalLabel}>Total</Text>
-            <Text style={styles.totalValue}>{activeRecord.totalCost}</Text>
-          </View>
-        </View>
-
-        {/* 8. RECORD VERIFICATION CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderSpread}>
-            <View style={styles.cardHeaderRow}>
-              <View style={styles.cardIconBox}>
-                <Ionicons
-                  name="shield-checkmark-outline"
-                  size={17}
-                  color="#0056A2"
-                />
-              </View>
-              <Text style={styles.cardTitle}>Record verification</Text>
-            </View>
-
-            <View style={styles.integrityBadge}>
-              <Ionicons name="checkmark-circle" size={12} color="#15803d" />
-              <Text style={styles.integrityBadgeText}>
-                Record integrity checked
-              </Text>
-            </View>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.detailsList}>
-            {verificationRows.map((row) => (
-              <View key={row.label} style={styles.detailRow}>
-                <Text style={styles.detailLabel}>{row.label}</Text>
-                <View style={styles.verifyValueRow}>
-                  <Ionicons
-                    name={row.isPositive ? 'checkmark-circle' : 'time-outline'}
-                    size={14}
-                    color={row.isPositive ? '#15803d' : '#b45309'}
-                  />
-                  <Text
-                    style={[
-                      styles.verifyValueText,
-                      row.isPositive
-                        ? styles.verifyPositiveText
-                        : styles.verifyPendingText,
-                    ]}
-                  >
-                    {row.value}
+                <View style={styles.badge}>
+                  <Text style={styles.badgeText}>
+                    {liveRecord?.recordSource === 'verified_garage'
+                      ? 'VERIFIED'
+                      : (liveRecord?.verificationStatus || displayRecord.status).toUpperCase()}
                   </Text>
                 </View>
               </View>
-            ))}
-          </View>
-        </View>
 
-        {/* 9. ATTACHED DOCUMENTS CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="document-attach-outline" size={17} color="#0056A2" />
+              {[
+                { label: 'Service Date', value: displayRecord.serviceDate },
+                { label: 'Odometer', value: displayRecord.odometer },
+                { label: 'Workshop', value: displayRecord.garage },
+                { label: 'Technician', value: displayRecord.technician },
+                { label: 'Labour Cost', value: displayRecord.labourCost },
+                { label: 'Parts Cost', value: displayRecord.partsCost },
+                { label: 'Total Cost', value: displayRecord.totalCost },
+              ].map((row) => (
+                <View key={row.label} style={styles.kvRow}>
+                  <Text style={styles.kvLabel}>{row.label}</Text>
+                  <Text style={styles.kvVal}>{row.value}</Text>
+                </View>
+              ))}
             </View>
-            <Text style={styles.cardTitle}>Attached documents</Text>
-          </View>
 
-          <View style={styles.divider} />
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Work Performed &amp; Parts Replaced</Text>
+              {displayRecord.workItems.map((item, idx) => (
+                <Text key={`work-${idx}`} style={styles.bodyText}>
+                  • {item}
+                </Text>
+              ))}
+              {displayRecord.partsReplaced.length > 0 ? (
+                <View style={styles.chipsWrap}>
+                  {displayRecord.partsReplaced.map((p, idx) => (
+                    <View key={`part-${idx}`} style={styles.partChip}>
+                      <Text style={styles.partChipText}>{p.name}</Text>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+            </View>
 
-          <View style={styles.docsList}>
-            {activeRecord.documents.map((doc, idx) => (
-              <View key={doc.id}>
-                <View style={styles.docRow}>
-                  <View style={styles.docIconWrap}>
-                    <Ionicons
-                      name="document-text-outline"
-                      size={17}
-                      color="#0056A2"
-                    />
-                  </View>
-
-                  <View style={styles.docInfoCol}>
-                    <Text style={styles.docFileName} numberOfLines={1}>
-                      {doc.fileName}
-                    </Text>
-                    <Text style={styles.docLabel}>{doc.label}</Text>
-                  </View>
-
+            <View style={styles.card}>
+              <View style={styles.topRow}>
+                <Text style={styles.cardTitle}>Notes</Text>
+                <TouchableOpacity onPress={() => setEditingNotes((prev) => !prev)}>
+                  <Text style={styles.linkText}>
+                    {editingNotes ? 'Cancel' : 'Edit Notes'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              {editingNotes ? (
+                <View style={{ gap: 8 }}>
+                  <TextInput
+                    style={styles.input}
+                    value={notesInput}
+                    onChangeText={setNotesInput}
+                    placeholder="Add workshop service notes"
+                    placeholderTextColor="#94a3b8"
+                    multiline
+                  />
                   <TouchableOpacity
-                    style={styles.docViewButton}
-                    onPress={() => onViewDocumentPress?.(doc.id)}
-                    activeOpacity={0.8}
+                    style={[styles.primaryBtn, savingNotes ? { opacity: 0.65 } : null]}
+                    onPress={handleUpdateNotes}
+                    disabled={savingNotes}
                   >
-                    <Text style={styles.docViewButtonText}>View</Text>
+                    <Text style={styles.primaryBtnText}>
+                      {savingNotes ? 'Saving...' : 'Save Notes'}
+                    </Text>
                   </TouchableOpacity>
                 </View>
-                {idx < activeRecord.documents.length - 1 ? (
-                  <View style={styles.rowDivider} />
-                ) : null}
+              ) : (
+                <Text style={styles.bodyText}>
+                  {liveRecord?.notes || 'No notes recorded for this service entry.'}
+                </Text>
+              )}
+              {errorMsg ? <Text style={styles.errorText}>{errorMsg}</Text> : null}
+            </View>
+
+            {displayRecord.documents.length > 0 ? (
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>Attached Documents</Text>
+                {displayRecord.documents.map((doc) => (
+                  <TouchableOpacity
+                    key={doc.id}
+                    style={styles.docRow}
+                    onPress={() =>
+                      setPreviewDoc({
+                        title: doc.label,
+                        fileName: doc.fileName,
+                        fileUrl: doc.fileUrl,
+                        documentType: 'Service Attachment',
+                        date: displayRecord.serviceDate,
+                        subtitle: liveRecord
+                          ? formatVehicleRefLabel(liveRecord.vehicleId)
+                          : displayRecord.registration,
+                        sourceLabel: displayRecord.garage,
+                        statusLabel: 'VERIFIED',
+                        isBackendMetadata: true,
+                      })
+                    }
+                  >
+                    <Ionicons name="document-text-outline" size={18} color="#0056A2" />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.docTitle}>{doc.label}</Text>
+                      <Text style={styles.docMeta}>{doc.fileName}</Text>
+                    </View>
+                    <Text style={styles.linkText}>View</Text>
+                  </TouchableOpacity>
+                ))}
               </View>
-            ))}
-          </View>
-        </View>
+            ) : null}
 
-        {/* 10. ACTIONS */}
-        <View style={styles.actionsSection}>
-          <TouchableOpacity
-            style={styles.secondaryActionButton}
-            onPress={() => onViewVehiclePassportPress?.(activeRecord)}
-            activeOpacity={0.8}
-          >
-            <Ionicons
-              name="shield-checkmark-outline"
-              size={16}
-              color="#0056A2"
-            />
-            <Text style={styles.secondaryActionButtonText}>
-              View vehicle passport
-            </Text>
-          </TouchableOpacity>
+            <View style={{ gap: 8 }}>
+              <TouchableOpacity
+                style={styles.secondaryBtn}
+                onPress={() => onViewVehiclePassportPress?.(displayRecord)}
+              >
+                <Text style={styles.secondaryBtnText}>View Vehicle Passport</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.primaryBtn}
+                onPress={() => onAddAnotherRecordPress?.(displayRecord)}
+              >
+                <Text style={styles.primaryBtnText}>Add Another Service Record</Text>
+              </TouchableOpacity>
+            </View>
+          </>
+        )}
+        </ScrollView>
+      </KeyboardAvoidingView>
 
-          <TouchableOpacity
-            style={styles.primaryActionButton}
-            onPress={() => onAddAnotherRecordPress?.(activeRecord)}
-            activeOpacity={0.85}
-          >
-            <Text style={styles.primaryActionButtonText}>
-              + Add another service record
-            </Text>
-          </TouchableOpacity>
-        </View>
-      </ScrollView>
+      <DocumentPreviewModal
+        visible={Boolean(previewDoc)}
+        document={previewDoc}
+        onClose={() => setPreviewDoc(null)}
+      />
 
-      {/* 11. GARAGE BOTTOM NAVIGATION (JOBS ACTIVE) */}
       <View style={styles.bottomTabBar}>
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onGaragePress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Garage"
-        >
-          <Ionicons name="construct-outline" size={20} color="#64748b" />
+        <TouchableOpacity style={styles.tabItem} onPress={() => onGaragePress?.()}>
+          <Ionicons name="home-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Garage</Text>
         </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onVehiclesPress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Vehicles"
-        >
+        <TouchableOpacity style={styles.tabItem} onPress={() => onVehiclesPress?.()}>
           <Ionicons name="car-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Vehicles</Text>
         </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onJobsPress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Jobs"
-        >
-          <Ionicons name="clipboard" size={20} color="#0056A2" />
+        <TouchableOpacity style={styles.tabItem} onPress={() => onJobsPress?.()}>
+          <Ionicons name="construct" size={20} color="#0056A2" />
           <Text style={[styles.tabLabel, styles.tabLabelActive]}>Jobs</Text>
         </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onBillingPress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Billing"
-        >
+        <TouchableOpacity style={styles.tabItem} onPress={() => onBillingPress?.()}>
           <Ionicons name="receipt-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Billing</Text>
         </TouchableOpacity>
@@ -613,10 +466,7 @@ export const GarageServiceRecordDetailScreen: React.FC<
 };
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: '#ffffff',
-  },
+  safeArea: { flex: 1, backgroundColor: '#f8fafc' },
   headerBar: {
     height: 58,
     backgroundColor: '#ffffff',
@@ -627,15 +477,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
   },
-  headerLogo: {
-    height: 36,
-    width: 152,
-  },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
+  headerLogo: { height: 36, width: 152 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   headerIconButton: {
     width: 36,
     height: 36,
@@ -645,429 +488,120 @@ const styles = StyleSheet.create({
     borderColor: '#e2e8f0',
     alignItems: 'center',
     justifyContent: 'center',
-    position: 'relative',
   },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
-  },
-  scrollView: {
-    flex: 1,
-    backgroundColor: '#f8fafc',
-  },
-  scrollContent: {
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 24,
-  },
-  backButton: {
+  scrollView: { flex: 1 },
+  scrollContent: { padding: 16, paddingBottom: 28, gap: 12 },
+  backBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  backBtnText: { fontSize: 13, fontWeight: '600', color: '#0056A2' },
+  successBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 2,
-    paddingVertical: 4,
-    paddingRight: 8,
-    marginBottom: 10,
-  },
-  backButtonText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#0056A2',
-  },
-  pageIntro: {
-    marginBottom: 16,
-  },
-  eyebrow: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    letterSpacing: 0.9,
-    color: '#0056A2',
-    marginBottom: 4,
-  },
-  pageTitle: {
-    fontSize: 24,
-    lineHeight: 30,
-    fontWeight: '800',
-    color: '#0f172a',
-    letterSpacing: -0.3,
-    marginBottom: 5,
-  },
-  pageSubtitle: {
-    fontSize: 13,
-    lineHeight: 19,
-    color: '#475569',
-  },
-  heroCard: {
-    borderRadius: 18,
-    padding: 18,
-    marginBottom: 14,
-    shadowColor: '#003566',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.2,
-    shadowRadius: 14,
-    elevation: 6,
-  },
-  heroTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  heroStatusPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
-    gap: 5,
-  },
-  heroStatusPillCommitted: {
-    backgroundColor: '#dcfce7',
-  },
-  heroStatusPillPending: {
-    backgroundColor: '#fef3c7',
-  },
-  heroStatusPillText: {
-    fontSize: 11.5,
-    fontWeight: '700',
-  },
-  heroStatusTextCommitted: {
-    color: '#15803d',
-  },
-  heroStatusTextPending: {
-    color: '#b45309',
-  },
-  heroBadgeIcon: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    backgroundColor: 'rgba(255, 255, 255, 0.14)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.22)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  heroVehicle: {
-    fontSize: 22,
-    lineHeight: 27,
-    fontWeight: '800',
-    color: '#ffffff',
-    marginBottom: 3,
-  },
-  heroRegistration: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#bae6fd',
-    letterSpacing: 0.3,
-    marginBottom: 14,
-  },
-  heroMetaBox: {
-    backgroundColor: 'rgba(255, 255, 255, 0.12)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.18)',
-    borderRadius: 12,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    gap: 6,
-  },
-  heroMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-  },
-  heroMetaText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#ffffff',
-    flexShrink: 1,
-  },
-  card: {
-    backgroundColor: '#ffffff',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    padding: 16,
-    marginBottom: 14,
-    shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.03,
-    shadowRadius: 6,
-    elevation: 1,
-  },
-  cardHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 9,
-    flexShrink: 1,
-  },
-  cardHeaderSpread: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
     gap: 8,
-  },
-  cardIconBox: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
-    backgroundColor: '#ebf5ff',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  cardTitle: {
-    fontSize: 15.5,
-    fontWeight: '800',
-    color: '#0f172a',
-    flexShrink: 1,
-  },
-  divider: {
-    height: 1,
-    backgroundColor: '#f1f5f9',
-    marginVertical: 13,
-  },
-  rowDivider: {
-    height: 1,
-    backgroundColor: '#f1f5f9',
-    marginVertical: 10,
-  },
-  detailsList: {
-    gap: 10,
-  },
-  detailRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  detailLabel: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: '#64748b',
-    flexShrink: 0,
-  },
-  detailValue: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#0f172a',
-    textAlign: 'right',
-    flex: 1,
-  },
-  checklist: {
-    gap: 10,
-  },
-  checklistRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 9,
-  },
-  checklistText: {
-    flex: 1,
-    fontSize: 13,
-    lineHeight: 19,
-    fontWeight: '600',
-    color: '#1e293b',
-  },
-  partsList: {
-    gap: 0,
-  },
-  partRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  partName: {
-    flex: 1,
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#0f172a',
-  },
-  partBadge: {
-    backgroundColor: '#ebf5ff',
-    borderWidth: 1,
-    borderColor: '#bfdbfe',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 999,
-    flexShrink: 0,
-  },
-  partBadgeText: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    color: '#0056A2',
-  },
-  costsList: {
-    gap: 9,
-    marginBottom: 13,
-  },
-  totalBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: '#ebf5ff',
-    borderWidth: 1,
-    borderColor: '#bfdbfe',
-    borderRadius: 11,
-    paddingVertical: 11,
-    paddingHorizontal: 13,
-  },
-  totalLabel: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#004684',
-  },
-  totalValue: {
-    fontSize: 17.5,
-    fontWeight: '800',
-    color: '#003566',
-  },
-  integrityBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
     backgroundColor: '#f0fdf4',
     borderWidth: 1,
     borderColor: '#bbf7d0',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    borderRadius: 10,
+    padding: 12,
+  },
+  successBannerText: { flex: 1, fontSize: 13, color: '#15803d', fontWeight: '600' },
+  card: {
+    backgroundColor: '#ffffff',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    padding: 16,
+    gap: 10,
+  },
+  topRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 },
+  eyebrow: { fontSize: 11, fontWeight: '700', color: '#0056A2' },
+  title: { fontSize: 19, fontWeight: '800', color: '#0f172a', marginTop: 2 },
+  subtitle: { fontSize: 13, color: '#64748b', marginTop: 2 },
+  badge: {
+    backgroundColor: '#f0fdf4',
+    borderWidth: 1,
+    borderColor: '#bbf7d0',
     borderRadius: 999,
-    gap: 4,
-    flexShrink: 0,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
   },
-  integrityBadgeText: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: '#15803d',
-  },
-  verifyValueRow: {
+  badgeText: { fontSize: 10.5, fontWeight: '700', color: '#15803d' },
+  cardTitle: { fontSize: 15, fontWeight: '700', color: '#0f172a' },
+  kvRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    flexShrink: 0,
+    justifyContent: 'space-between',
+    borderTopWidth: 1,
+    borderTopColor: '#f1f5f9',
+    paddingTop: 8,
+    gap: 10,
   },
-  verifyValueText: {
-    fontSize: 12.5,
-    fontWeight: '700',
+  kvLabel: { fontSize: 12.5, color: '#64748b' },
+  kvVal: { fontSize: 13, fontWeight: '700', color: '#0f172a' },
+  bodyText: { fontSize: 13, color: '#334155', lineHeight: 19 },
+  chipsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  partChip: {
+    backgroundColor: '#ebf5ff',
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
   },
-  verifyPositiveText: {
-    color: '#15803d',
+  partChipText: { fontSize: 12, fontWeight: '600', color: '#0056A2' },
+  input: {
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 10,
+    padding: 10,
+    fontSize: 14,
+    color: '#0f172a',
+    minHeight: 72,
+    textAlignVertical: 'top',
   },
-  verifyPendingText: {
-    color: '#b45309',
-  },
-  docsList: {
-    gap: 0,
-  },
+  linkText: { fontSize: 13, fontWeight: '700', color: '#0056A2' },
+  errorText: { fontSize: 12.5, color: '#dc2626' },
   docRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#f1f5f9',
+    paddingTop: 10,
   },
-  docIconWrap: {
-    width: 34,
-    height: 34,
-    borderRadius: 9,
-    backgroundColor: '#ebf5ff',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  docInfoCol: {
-    flex: 1,
-    minWidth: 0,
-  },
-  docFileName: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#0f172a',
-    marginBottom: 2,
-  },
-  docLabel: {
-    fontSize: 11.5,
-    color: '#64748b',
-  },
-  docViewButton: {
-    backgroundColor: '#f8fafc',
-    borderWidth: 1,
-    borderColor: '#cbd5e1',
-    borderRadius: 8,
-    paddingHorizontal: 13,
-    height: 34,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  docViewButtonText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#0056A2',
-  },
-  actionsSection: {
-    gap: 10,
-    marginBottom: 4,
-  },
-  secondaryActionButton: {
-    height: 46,
-    backgroundColor: '#ffffff',
-    borderWidth: 1.2,
-    borderColor: '#0056A2',
-    borderRadius: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 7,
-  },
-  secondaryActionButtonText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#0056A2',
-  },
-  primaryActionButton: {
-    height: 48,
+  docTitle: { fontSize: 13.5, fontWeight: '700', color: '#0f172a' },
+  docMeta: { fontSize: 12, color: '#64748b' },
+  primaryBtn: {
     backgroundColor: '#0056A2',
     borderRadius: 12,
+    paddingVertical: 13,
     alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#0056A2',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.18,
-    shadowRadius: 8,
-    elevation: 3,
   },
-  primaryActionButtonText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#ffffff',
+  primaryBtnText: { fontSize: 14, fontWeight: '700', color: '#ffffff' },
+  secondaryBtn: {
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+    backgroundColor: '#ebf5ff',
+    borderRadius: 12,
+    paddingVertical: 12,
+    alignItems: 'center',
   },
+  secondaryBtnText: { fontSize: 13.5, fontWeight: '700', color: '#0056A2' },
+  stateCard: {
+    backgroundColor: '#ffffff',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    padding: 28,
+    alignItems: 'center',
+    gap: 8,
+  },
+  stateTitle: { fontSize: 15, fontWeight: '700', color: '#0f172a' },
+  stateText: { fontSize: 13, color: '#64748b', textAlign: 'center' },
   bottomTabBar: {
-    height: 56,
+    flexDirection: 'row',
     backgroundColor: '#ffffff',
     borderTopWidth: 1,
     borderTopColor: '#e2e8f0',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
+    paddingVertical: 8,
   },
-  tabItem: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 6,
-    gap: 2,
-  },
-  tabLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#64748b',
-  },
-  tabLabelActive: {
-    color: '#0056A2',
-    fontWeight: '700',
-  },
+  tabItem: { flex: 1, alignItems: 'center', gap: 3 },
+  tabLabel: { fontSize: 11, fontWeight: '600', color: '#64748b' },
+  tabLabelActive: { color: '#0056A2' },
 });

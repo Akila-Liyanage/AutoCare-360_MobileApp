@@ -1,0 +1,299 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Image,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
+import { VehicleItem } from './VehiclesScreen';
+import { vehiclesService } from '../services/vehicles.service';
+import { ApiError } from '../types/api.types';
+import { HealthScoreAssessment } from '../types/domain.types';
+
+export interface UpcomingMaintenanceScreenProps {
+  selectedVehicle?: VehicleItem | null;
+  onBackPress?: () => void;
+  onRecommendationsPress?: () => void;
+  onNotificationsPress?: () => void;
+  onMenuPress?: () => void;
+  onHomePress?: () => void;
+  onVehiclesPress?: () => void;
+  onSharingPress?: () => void;
+  onHealthPress?: () => void;
+}
+
+export const UpcomingMaintenanceScreen: React.FC<UpcomingMaintenanceScreenProps> = ({
+  selectedVehicle,
+  onBackPress,
+  onRecommendationsPress,
+  onNotificationsPress,
+  onMenuPress,
+  onHomePress,
+  onVehiclesPress,
+  onSharingPress,
+  onHealthPress,
+}) => {
+  const [health, setHealth] = useState<HealthScoreAssessment | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const loadUpcoming = useCallback(
+    async (isRefresh = false) => {
+      if (!selectedVehicle?.id) {
+        setHealth(null);
+        setLoading(false);
+        return;
+      }
+      if (isRefresh) setRefreshing(true);
+      else setLoading(true);
+      setErrorMsg(null);
+      try {
+        const res = await vehiclesService.getVehicleHealthScore(selectedVehicle.id);
+        setHealth(res);
+      } catch (err) {
+        setErrorMsg(
+          err instanceof ApiError
+            ? err.message
+            : 'Unable to load upcoming maintenance right now.'
+        );
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [selectedVehicle?.id]
+  );
+
+  useEffect(() => {
+    loadUpcoming(false);
+  }, [loadUpcoming]);
+
+  return (
+    <SafeAreaView style={styles.safeArea}>
+      <View style={styles.headerBar}>
+        <Image
+          source={require('../../assets/autocare-logo.png')}
+          style={styles.headerLogo}
+          resizeMode="contain"
+          accessible
+          accessibilityLabel="AutoCare 360 Logo"
+        />
+        <View style={styles.headerActions}>
+          <TouchableOpacity
+            style={styles.headerIconButton}
+            onPress={() => onNotificationsPress?.()}
+          >
+            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.headerIconButton}
+            onPress={() => onMenuPress?.()}
+          >
+            <Ionicons name="menu-outline" size={24} color="#0f172a" />
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      <ScrollView
+        style={styles.scrollView}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => loadUpcoming(true)}
+            tintColor="#0056A2"
+          />
+        }
+      >
+        <TouchableOpacity style={styles.backBtn} onPress={() => onBackPress?.()}>
+          <Ionicons name="chevron-back" size={18} color="#0056A2" />
+          <Text style={styles.backBtnText}>Back</Text>
+        </TouchableOpacity>
+
+        <Text style={styles.eyebrow}>BR-9 · AI MAINTENANCE INTELLIGENCE</Text>
+        <Text style={styles.title}>Upcoming maintenance</Text>
+        <Text style={styles.subtitle}>
+          {selectedVehicle
+            ? `${selectedVehicle.name} · Live backend prediction`
+            : 'Select a vehicle to view upcoming maintenance.'}
+        </Text>
+
+        {loading ? (
+          <View style={styles.stateCard}>
+            <ActivityIndicator size="large" color="#0056A2" />
+            <Text style={styles.stateText}>Loading upcoming maintenance...</Text>
+          </View>
+        ) : errorMsg ? (
+          <View style={styles.stateCard}>
+            <Text style={styles.stateTitle}>Could not load predictions</Text>
+            <Text style={styles.stateText}>{errorMsg}</Text>
+            <TouchableOpacity style={styles.primaryBtn} onPress={() => loadUpcoming(false)}>
+              <Text style={styles.primaryBtnText}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : !health ? (
+          <View style={styles.stateCard}>
+            <Text style={styles.stateTitle}>No vehicle selected</Text>
+            <Text style={styles.stateText}>
+              Choose a vehicle in AI Health Passport to track upcoming maintenance.
+            </Text>
+          </View>
+        ) : (
+          <>
+            <View style={styles.card}>
+              <View style={styles.badge}>
+                <Text style={styles.badgeText}>
+                  AI estimate · Confidence: {health.aiPrediction.confidenceLevel}
+                </Text>
+              </View>
+              <Text style={styles.cardTitle}>
+                {health.aiPrediction.recommendedWork || 'Next periodic service'}
+              </Text>
+              <Text style={styles.primaryForecast}>
+                {health.aiPrediction.nextServiceRecommendedMileage !== null
+                  ? `≈ ${health.aiPrediction.nextServiceRecommendedMileage.toLocaleString()} km`
+                  : 'Odometer target pending service logs'}
+              </Text>
+              <Text style={styles.helperText}>
+                {health.aiPrediction.kmRemainingToService !== null
+                  ? health.aiPrediction.kmRemainingToService >= 0
+                    ? `${health.aiPrediction.kmRemainingToService.toLocaleString()} km remaining from current ${health.metrics.currentMileage.toLocaleString()} km`
+                    : `${Math.abs(health.aiPrediction.kmRemainingToService).toLocaleString()} km past recommended interval`
+                  : `Current odometer: ${health.metrics.currentMileage.toLocaleString()} km`}
+              </Text>
+            </View>
+
+            <Text style={styles.noteText}>
+              Forecasts are calculated from your recorded service history and odometer readings. Estimates are labeled and are not confirmed mechanical faults.
+            </Text>
+
+            <TouchableOpacity
+              style={styles.secondaryBtn}
+              onPress={() => onRecommendationsPress?.()}
+            >
+              <Text style={styles.secondaryBtnText}>View recommendations</Text>
+            </TouchableOpacity>
+          </>
+        )}
+      </ScrollView>
+
+      <View style={styles.bottomTabBar}>
+        <TouchableOpacity style={styles.tabItem} onPress={() => onHomePress?.()}>
+          <Ionicons name="home-outline" size={20} color="#64748b" />
+          <Text style={styles.tabLabel}>Home</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.tabItem} onPress={() => onVehiclesPress?.()}>
+          <Ionicons name="car-outline" size={20} color="#64748b" />
+          <Text style={styles.tabLabel}>Vehicles</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.tabItem} onPress={() => onSharingPress?.()}>
+          <Ionicons name="share-social-outline" size={20} color="#64748b" />
+          <Text style={styles.tabLabel}>Sharing</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.tabItem} onPress={() => onHealthPress?.()}>
+          <Ionicons name="pulse" size={20} color="#0056A2" />
+          <Text style={[styles.tabLabel, styles.tabLabelActive]}>Health</Text>
+        </TouchableOpacity>
+      </View>
+    </SafeAreaView>
+  );
+};
+
+const styles = StyleSheet.create({
+  safeArea: { flex: 1, backgroundColor: '#f8fafc' },
+  headerBar: {
+    height: 58,
+    backgroundColor: '#ffffff',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: '#e2e8f0',
+  },
+  headerLogo: { height: 36, width: 152 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  headerIconButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  scrollView: { flex: 1 },
+  scrollContent: { padding: 16, paddingBottom: 28, gap: 12 },
+  backBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  backBtnText: { fontSize: 13, fontWeight: '600', color: '#0056A2' },
+  eyebrow: { fontSize: 11, fontWeight: '700', color: '#0056A2', letterSpacing: 0.7 },
+  title: { fontSize: 22, fontWeight: '800', color: '#0f172a' },
+  subtitle: { fontSize: 13, color: '#64748b', marginBottom: 4 },
+  card: {
+    backgroundColor: '#ffffff',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    padding: 16,
+    gap: 8,
+  },
+  badge: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#ebf5ff',
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  badgeText: { fontSize: 11, fontWeight: '700', color: '#0056A2' },
+  cardTitle: { fontSize: 16, fontWeight: '700', color: '#0f172a' },
+  primaryForecast: { fontSize: 20, fontWeight: '800', color: '#0056A2' },
+  helperText: { fontSize: 13, color: '#475569' },
+  noteText: { fontSize: 12, color: '#64748b', lineHeight: 18 },
+  primaryBtn: {
+    backgroundColor: '#0056A2',
+    borderRadius: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 18,
+    alignItems: 'center',
+  },
+  primaryBtnText: { fontSize: 13.5, fontWeight: '700', color: '#ffffff' },
+  secondaryBtn: {
+    borderWidth: 1,
+    borderColor: '#0056A2',
+    backgroundColor: '#ffffff',
+    borderRadius: 12,
+    paddingVertical: 13,
+    alignItems: 'center',
+  },
+  secondaryBtnText: { fontSize: 14, fontWeight: '700', color: '#0056A2' },
+  stateCard: {
+    backgroundColor: '#ffffff',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    padding: 28,
+    alignItems: 'center',
+    gap: 8,
+  },
+  stateTitle: { fontSize: 15, fontWeight: '700', color: '#0f172a' },
+  stateText: { fontSize: 13, color: '#64748b', textAlign: 'center' },
+  bottomTabBar: {
+    flexDirection: 'row',
+    backgroundColor: '#ffffff',
+    borderTopWidth: 1,
+    borderTopColor: '#e2e8f0',
+    paddingVertical: 8,
+  },
+  tabItem: { flex: 1, alignItems: 'center', gap: 3 },
+  tabLabel: { fontSize: 11, fontWeight: '600', color: '#64748b' },
+  tabLabelActive: { color: '#0056A2' },
+});

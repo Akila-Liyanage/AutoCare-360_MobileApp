@@ -1,15 +1,22 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   StyleSheet,
   Text,
   View,
   TouchableOpacity,
   ScrollView,
   Image,
-  SafeAreaView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
+import { sharingService } from '../services/sharing.service';
+import {
+  formatShortDate,
+  formatVehicleRefLabel,
+  ShareLink,
+} from '../types/domain.types';
 
 export interface ProtectedSharingOverviewScreenProps {
   onBackPress?: () => void;
@@ -36,34 +43,6 @@ interface ProtectionControlItem {
   title: string;
   description: string;
 }
-
-const CURRENT_PROTECTION_ROWS: ProtectionSummaryRow[] = [
-  {
-    label: 'Vehicle',
-    value: 'WP ABC-1234 · Toyota Aqua',
-    tone: 'default',
-  },
-  {
-    label: 'Viewer identity',
-    value: 'Required',
-    tone: 'green',
-  },
-  {
-    label: 'OTP verification',
-    value: 'Required',
-    tone: 'green',
-  },
-  {
-    label: 'Downloads',
-    value: 'Blocked',
-    tone: 'blue',
-  },
-  {
-    label: 'Access duration',
-    value: '48 hours',
-    tone: 'blue',
-  },
-];
 
 const PROTECTION_CONTROLS: ProtectionControlItem[] = [
   {
@@ -106,6 +85,61 @@ export const ProtectedSharingOverviewScreen: React.FC<
   onSharingPress,
   onHealthPress,
 }) => {
+  const [activeLinks, setActiveLinks] = useState<ShareLink[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+
+  useEffect(() => {
+    let mounted = true;
+    sharingService
+      .getShareLinks({ status: 'active' })
+      .then((list) => {
+        if (mounted) setActiveLinks(list);
+      })
+      .catch(() => {
+        if (mounted) setActiveLinks([]);
+      })
+      .finally(() => {
+        if (mounted) setLoading(false);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const latestActive = activeLinks[0];
+  const currentProtectionRows: ProtectionSummaryRow[] = latestActive
+    ? [
+        {
+          label: 'Vehicle',
+          value: formatVehicleRefLabel(latestActive.vehicleId),
+          tone: 'default',
+        },
+        {
+          label: 'Permission level',
+          value: latestActive.permissionLevel,
+          tone: 'green',
+        },
+        {
+          label: 'Allowed sections',
+          value:
+            latestActive.allowedSections.length > 0
+              ? latestActive.allowedSections.join(', ')
+              : 'Standard',
+          tone: 'blue',
+        },
+        {
+          label: 'Expires on',
+          value: formatShortDate(latestActive.expiresAt),
+          tone: 'blue',
+        },
+      ]
+    : [
+        {
+          label: 'Active protected links',
+          value: 'None active yet',
+          tone: 'default',
+        },
+      ];
   return (
     <SafeAreaView style={styles.safeArea}>
       {/* 1. HEADER */}
@@ -216,7 +250,10 @@ export const ProtectedSharingOverviewScreen: React.FC<
           <View style={styles.divider} />
 
           <View style={styles.detailsList}>
-            {CURRENT_PROTECTION_ROWS.map((row) => (
+            {loading ? (
+              <ActivityIndicator size="small" color="#0056A2" />
+            ) : (
+              currentProtectionRows.map((row) => (
               <View key={row.label} style={styles.detailRow}>
                 <Text style={styles.detailLabel}>{row.label}</Text>
                 {row.tone === 'green' ? (
@@ -236,7 +273,8 @@ export const ProtectedSharingOverviewScreen: React.FC<
                   <Text style={styles.detailValue}>{row.value}</Text>
                 )}
               </View>
-            ))}
+              ))
+            )}
           </View>
         </View>
 

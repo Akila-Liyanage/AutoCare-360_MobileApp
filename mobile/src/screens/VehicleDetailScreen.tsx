@@ -1,26 +1,50 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
+  RefreshControl,
   StyleSheet,
   Text,
   View,
   TouchableOpacity,
   ScrollView,
   Image,
-  SafeAreaView,
   Platform,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { VehicleItem } from './VehiclesScreen';
 import { DEFAULT_OWNER_PROFILE, OwnerProfileData } from './EditProfileScreen';
+import { vehiclesService } from '../services/vehicles.service';
+import { servicesService } from '../services/services.service';
+import { expensesService } from '../services/expenses.service';
+import { documentsService } from '../services/documents.service';
+import { ApiError } from '../types/api.types';
+import {
+  ExpenseSummary,
+  formatLkr,
+  formatShortDate,
+  HealthScoreAssessment,
+  ServiceRecord,
+  VehicleDocument,
+  vehicleToVehicleItem,
+} from '../types/domain.types';
+import {
+  DocumentPreviewData,
+  DocumentPreviewModal,
+} from '../components/DocumentPreviewModal';
 
 export type VehicleDetailScreenProps = {
-  vehicle: VehicleItem;
+  vehicle: VehicleItem | null;
   ownerProfile?: OwnerProfileData;
+  onVehicleUpdated?: (updated: VehicleItem) => void;
   onBack: () => void;
   onHomePress: () => void;
   onRecordsPress?: () => void;
   onProfilePress: () => void;
+  onEditVehiclePress?: (vehicle: VehicleItem) => void;
+  onQuotationsPress?: (vehicle: VehicleItem) => void;
+  onAddManualServicePress?: (vehicle: VehicleItem) => void;
   onViewCompleteHistoryPress?: () => void;
   onTransferRecordsPress?: () => void;
   onExpenseTrackingPress?: () => void;
@@ -29,56 +53,31 @@ export type VehicleDetailScreenProps = {
   onMenuPress?: () => void;
 };
 
-type ServiceHistoryRow = {
-  id: string;
-  title: string;
-  meta: string;
-  cost: string;
-  status: 'VERIFIED';
-};
-
-const RECENT_SERVICE_HISTORY: ServiceHistoryRow[] = [
-  {
-    id: 'srv-1',
-    title: 'Annual safety & electronics diagnostics',
-    meta: '14 Aug 2026 · Apex Tech Service Center · 82,410 km',
-    cost: 'LKR 28,500',
-    status: 'VERIFIED',
-  },
-  {
-    id: 'srv-2',
-    title: 'Cabin filter & AC service',
-    meta: '12 Jul 2026 · Apex Tech Service Center · 80,840 km',
-    cost: 'LKR 12,000',
-    status: 'VERIFIED',
-  },
-  {
-    id: 'srv-3',
-    title: 'Tyre safety check & rotation',
-    meta: '04 May 2026 · Perera Auto Works · 77,920 km',
-    cost: 'LKR 8,500',
-    status: 'VERIFIED',
-  },
-];
-
-const formatMileage = (mileage?: string): string => {
-  if (!mileage) {
-    return '82,410 km';
+const formatMileage = (mileage?: string | number): string => {
+  if (mileage === undefined || mileage === null || mileage === '') {
+    return '0 km';
   }
-  const numeric = Number(mileage.replace(/[^\d]/g, ''));
-  if (!Number.isFinite(numeric) || numeric <= 0) {
+  const numeric =
+    typeof mileage === 'number'
+      ? mileage
+      : Number(String(mileage).replace(/[^\d]/g, ''));
+  if (!Number.isFinite(numeric) || numeric < 0) {
     return `${mileage} km`;
   }
   return `${numeric.toLocaleString()} km`;
 };
 
 export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
-  vehicle,
+  vehicle: initialVehicle,
   ownerProfile = DEFAULT_OWNER_PROFILE,
+  onVehicleUpdated,
   onBack,
   onHomePress,
   onRecordsPress,
   onProfilePress,
+  onEditVehiclePress,
+  onQuotationsPress,
+  onAddManualServicePress,
   onViewCompleteHistoryPress,
   onTransferRecordsPress,
   onExpenseTrackingPress,
@@ -86,9 +85,118 @@ export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
   onNotificationsPress,
   onMenuPress,
 }) => {
+  const [vehicle, setVehicle] = useState<VehicleItem | null>(initialVehicle);
+  const [recentServices, setRecentServices] = useState<ServiceRecord[]>([]);
+  const [expenseSummary, setExpenseSummary] = useState<ExpenseSummary | null>(null);
+  const [documents, setDocuments] = useState<VehicleDocument[]>([]);
+  const [health, setHealth] = useState<HealthScoreAssessment | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<DocumentPreviewData | null>(null);
+
+  const vehicleId = initialVehicle?.id;
+
+  const loadDetails = useCallback(
+    async (isRefresh = false) => {
+      if (!vehicleId) {
+        setLoading(false);
+        return;
+      }
+      if (isRefresh) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+      setErrorMsg(null);
+      try {
+        const [freshVehicle, servicesRes, expenseRes, docsRes, healthRes] =
+          await Promise.allSettled([
+            vehiclesService.getVehicleById(vehicleId),
+            servicesService.getVehicleServices(vehicleId),
+            expensesService.getExpenseSummary(vehicleId),
+            documentsService.getVehicleDocuments(vehicleId),
+            vehiclesService.getVehicleHealthScore(vehicleId),
+          ]);
+
+        if (freshVehicle.status === 'fulfilled') {
+          const mapped = vehicleToVehicleItem(freshVehicle.value);
+          setVehicle(mapped);
+          onVehicleUpdated?.(mapped);
+        } else {
+          const err = freshVehicle.reason;
+          setErrorMsg(
+            err instanceof ApiError
+              ? err.message
+              : 'Unable to load vehicle details.'
+          );
+        }
+
+        if (servicesRes.status === 'fulfilled') {
+          setRecentServices(servicesRes.value.slice(0, 5));
+        }
+        if (expenseRes.status === 'fulfilled') {
+          setExpenseSummary(expenseRes.value);
+        }
+        if (docsRes.status === 'fulfilled') {
+          setDocuments(docsRes.value);
+        }
+        if (healthRes.status === 'fulfilled') {
+          setHealth(healthRes.value);
+        }
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [vehicleId, onVehicleUpdated]
+  );
+
+  useEffect(() => {
+    setVehicle(initialVehicle);
+  }, [initialVehicle]);
+
+  useEffect(() => {
+    loadDetails(false);
+  }, [loadDetails]);
+
+  if (!vehicle) {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24, gap: 12 }}>
+          <Ionicons name="car-outline" size={38} color="#94a3b8" />
+          <Text style={{ fontSize: 16, fontWeight: '700', color: '#0f172a' }}>
+            No vehicle selected
+          </Text>
+          <Text style={{ fontSize: 13, color: '#64748b', textAlign: 'center' }}>
+            Choose one of your registered vehicles from My Vehicles to inspect its passport.
+          </Text>
+          <TouchableOpacity
+            style={styles.transferRecordsButton}
+            onPress={onBack}
+            activeOpacity={0.85}
+          >
+            <Text style={styles.transferRecordsButtonText}>Back to Vehicles</Text>
+          </TouchableOpacity>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
   const displayMileage = formatMileage(vehicle.mileage);
-  const ownerName = vehicle.ownerName || ownerProfile.fullName || 'David Silva';
-  const region = ownerProfile.primaryRegion || 'Colombo, Sri Lanka';
+  const ownerName = vehicle.ownerName || ownerProfile.fullName || 'Not provided';
+  const region =
+    vehicle.registrationJurisdiction || ownerProfile.primaryRegion || 'Not provided';
+  const trustScoreValue = health?.trustScore ?? null;
+  const passedChecks = health
+    ? health.auditChecks.filter((c) => c.passed).length
+    : 0;
+  const totalChecks = health ? health.auditChecks.length : 0;
+  const serviceStatusText = health?.metrics.serviceOverdue
+    ? 'Service due'
+    : recentServices.length > 0
+    ? 'Up to date'
+    : 'No records yet';
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -129,7 +237,50 @@ export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
         style={styles.scrollView}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => loadDetails(true)}
+            tintColor="#0056A2"
+          />
+        }
       >
+        {loading ? (
+          <View style={{ paddingVertical: 14, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <ActivityIndicator size="small" color="#0056A2" />
+            <Text style={{ fontSize: 12.5, color: '#64748b' }}>
+              Syncing live vehicle data...
+            </Text>
+          </View>
+        ) : null}
+
+        {errorMsg ? (
+          <View
+            style={{
+              backgroundColor: '#fef2f2',
+              borderWidth: 1,
+              borderColor: '#fecaca',
+              borderRadius: 10,
+              padding: 12,
+              marginBottom: 12,
+              gap: 8,
+            }}
+          >
+            <Text style={{ fontSize: 13, color: '#b91c1c' }}>{errorMsg}</Text>
+            <TouchableOpacity
+              style={{
+                alignSelf: 'flex-start',
+                backgroundColor: '#dc2626',
+                paddingHorizontal: 12,
+                paddingVertical: 6,
+                borderRadius: 8,
+              }}
+              onPress={() => loadDetails(false)}
+            >
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#ffffff' }}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
         {/* 2. TOP SECTION */}
         <View style={styles.pageHeaderSection}>
           <TouchableOpacity
@@ -182,7 +333,9 @@ export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
 
             <View style={styles.heroScorePill}>
               <Ionicons name="shield-checkmark" size={12} color="#86efac" />
-              <Text style={styles.heroScorePillText}>Trust 92 / 100</Text>
+              <Text style={styles.heroScorePillText}>
+                {trustScoreValue !== null ? `Trust ${trustScoreValue} / 100` : 'Trust Score —'}
+              </Text>
             </View>
           </View>
 
@@ -249,7 +402,7 @@ export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
               </View>
               <Text style={styles.statusCardLabel}>Service status</Text>
             </View>
-            <Text style={styles.statusCardValueGreen}>Up to date</Text>
+            <Text style={styles.statusCardValueGreen}>{serviceStatusText}</Text>
           </View>
 
           <TouchableOpacity
@@ -261,19 +414,21 @@ export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
               <View style={styles.statusIconBlue}>
                 <Ionicons name="wallet-outline" size={16} color="#0056A2" />
               </View>
-              <Text style={styles.statusCardLabel}>Lifetime service cost</Text>
+              <Text style={styles.statusCardLabel}>Total recorded cost</Text>
             </View>
-            <Text style={styles.statusCardValueBlue}>LKR 169,000</Text>
+            <Text style={styles.statusCardValueBlue}>
+              {expenseSummary ? formatLkr(expenseSummary.totalExpense) : 'LKR 0'}
+            </Text>
             <Text style={styles.expenseLinkHint}>Expense tracking →</Text>
           </TouchableOpacity>
         </View>
 
-        {/* 5. OWNERSHIP & CRYPTOGRAPHIC INTEGRITY CARD */}
+        {/* 5. OWNERSHIP & PASSPORT DETAILS CARD */}
         <View style={styles.card}>
           <View style={styles.cardTitleRow}>
             <Ionicons name="lock-closed-outline" size={17} color="#0056A2" />
             <Text style={styles.cardTitle}>
-              Ownership &amp; cryptographic integrity
+              Ownership &amp; Passport Details
             </Text>
           </View>
 
@@ -284,7 +439,9 @@ export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
               <Text style={styles.detailLabel}>Registered owner</Text>
               <View style={styles.statusBadgeGreen}>
                 <Ionicons name="checkmark-circle" size={11} color="#15803d" />
-                <Text style={styles.statusBadgeGreenText}>VERIFIED</Text>
+                <Text style={styles.statusBadgeGreenText}>
+                  {(vehicle.backendStatus || 'active').toUpperCase()}
+                </Text>
               </View>
             </View>
             <Text style={styles.detailValue}>{ownerName}</Text>
@@ -293,8 +450,10 @@ export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
           <View style={styles.divider} />
 
           <View style={styles.inlineRow}>
-            <Text style={styles.detailLabel}>Owner since</Text>
-            <Text style={styles.inlineValue}>15 May 2026</Text>
+            <Text style={styles.detailLabel}>Registered on</Text>
+            <Text style={styles.inlineValue}>
+              {vehicle.createdAt ? formatShortDate(vehicle.createdAt) : 'Not available'}
+            </Text>
           </View>
 
           <View style={styles.divider} />
@@ -307,34 +466,58 @@ export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
           <View style={styles.divider} />
 
           <View style={styles.inlineRow}>
-            <Text style={styles.detailLabel}>Ledger root hash</Text>
-            <Text style={styles.inlineValueMono}>0x8f9e...2b7c</Text>
+            <Text style={styles.detailLabel}>VIN / Chassis</Text>
+            <Text style={styles.inlineValueMono}>{vehicle.vin || 'Not provided'}</Text>
           </View>
 
           <View style={styles.divider} />
 
-          <View style={styles.detailRow}>
-            <View style={styles.detailTopLine}>
-              <Text style={styles.detailLabel}>Consensus status</Text>
-              <View style={styles.statusBadgeGreen}>
-                <Ionicons name="shield-checkmark" size={11} color="#15803d" />
-                <Text style={styles.statusBadgeGreenText}>VALID</Text>
-              </View>
-            </View>
-            <Text style={styles.detailValue}>Fully compliant</Text>
+          <View style={styles.inlineRow}>
+            <Text style={styles.detailLabel}>Engine number</Text>
+            <Text style={styles.inlineValueMono}>
+              {vehicle.engineNumber || 'Not provided'}
+            </Text>
           </View>
 
           <View style={styles.divider} />
 
           <View style={[styles.inlineRow, styles.rowLast]}>
-            <Text style={styles.detailLabel}>Last integrity check</Text>
-            <Text style={styles.inlineValue}>30 Sep 2026 · 09:40</Text>
+            <Text style={styles.detailLabel}>Last service date</Text>
+            <Text style={styles.inlineValue}>
+              {vehicle.lastServiceDate
+                ? formatShortDate(vehicle.lastServiceDate)
+                : 'No service logged'}
+            </Text>
           </View>
 
           <View style={styles.divider} />
 
+          {onEditVehiclePress ? (
+            <TouchableOpacity
+              style={styles.transferRecordsButton}
+              onPress={() => onEditVehiclePress(vehicle)}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="create-outline" size={15} color="#0056A2" />
+              <Text style={styles.transferRecordsButtonText}>Edit vehicle details</Text>
+            </TouchableOpacity>
+          ) : null}
+
+          {onQuotationsPress ? (
+            <TouchableOpacity
+              style={[styles.transferRecordsButton, { marginTop: 8 }]}
+              onPress={() => onQuotationsPress(vehicle)}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="document-text-outline" size={15} color="#0056A2" />
+              <Text style={styles.transferRecordsButtonText}>
+                Review garage quotations
+              </Text>
+            </TouchableOpacity>
+          ) : null}
+
           <TouchableOpacity
-            style={styles.transferRecordsButton}
+            style={[styles.transferRecordsButton, { marginTop: 8 }]}
             onPress={() => onTransferRecordsPress?.()}
             activeOpacity={0.8}
           >
@@ -357,66 +540,180 @@ export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
         {/* 6. TRUST SCORE CARD */}
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Trust score</Text>
-          <Text style={styles.cardSubtitle}>Passport confidence</Text>
+          <Text style={styles.cardSubtitle}>
+            {health?.passportConfidenceStatus || 'Passport confidence'}
+          </Text>
 
           <View style={styles.trustCenter}>
             <View style={styles.scoreOuterRing}>
               <View style={styles.scoreInnerCircle}>
-                <Text style={styles.scoreNumber}>92</Text>
+                <Text style={styles.scoreNumber}>
+                  {trustScoreValue !== null ? trustScoreValue : '--'}
+                </Text>
                 <Text style={styles.scoreOutOf}>/ 100</Text>
               </View>
             </View>
 
             <View style={styles.integrityPill}>
               <Ionicons name="shield-checkmark" size={13} color="#15803d" />
-              <Text style={styles.integrityPillText}>Excellent integrity</Text>
+              <Text style={styles.integrityPillText}>
+                {health?.ratingCategory || 'Calculating'}
+              </Text>
             </View>
 
             <Text style={styles.trustSupportingText}>
-              18 of 19 source checks verified from certified service and telemetry records.
+              {health
+                ? `${passedChecks} of ${totalChecks} backend audit checks passed across ${health.metrics.totalServiceRecords} service record(s).`
+                : 'Trust score updates from your backend vehicle passport checks.'}
             </Text>
           </View>
 
           <View style={styles.progressHeaderRow}>
-            <Text style={styles.progressLabel}>Verification coverage</Text>
-            <Text style={styles.progressPercent}>92%</Text>
+            <Text style={styles.progressLabel}>Passport confidence</Text>
+            <Text style={styles.progressPercent}>
+              {health ? `${health.passportConfidence}%` : '—'}
+            </Text>
           </View>
           <View style={styles.progressTrack}>
-            <View style={[styles.progressFill, { width: '92%' }]} />
+            <View
+              style={[
+                styles.progressFill,
+                { width: `${Math.min(100, Math.max(0, health?.passportConfidence ?? 0))}%` },
+              ]}
+            />
           </View>
         </View>
 
-        {/* 7. RECENT SERVICE HISTORY CARD */}
+        {/* 7. VEHICLE DOCUMENTS CARD */}
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>Recent service history</Text>
+          <Text style={styles.cardTitle}>Vehicle documents</Text>
           <Text style={styles.cardSubtitle}>
-            Certified records appended by verified garages.
+            Uploaded and verified documents linked to this vehicle.
           </Text>
 
           <View style={styles.divider} />
 
-          {RECENT_SERVICE_HISTORY.map((record, index) => (
-            <View key={record.id}>
-              <View style={styles.serviceRow}>
-                <View style={styles.serviceTopLine}>
-                  <Text style={styles.serviceTitle}>{record.title}</Text>
-                  <View style={styles.statusBadgeGreen}>
-                    <Ionicons name="checkmark-circle" size={10} color="#15803d" />
-                    <Text style={styles.statusBadgeGreenText}>{record.status}</Text>
+          {documents.length === 0 ? (
+            <Text style={{ fontSize: 13, color: '#64748b', paddingVertical: 8 }}>
+              No documents attached to this vehicle yet.
+            </Text>
+          ) : (
+            documents.map((doc, idx) => (
+              <View key={doc._id}>
+                <TouchableOpacity
+                  style={styles.serviceRow}
+                  activeOpacity={0.75}
+                  onPress={() =>
+                    setPreviewDoc({
+                      title: doc.title,
+                      fileName: doc.originalName || doc.fileName,
+                      documentType: doc.documentType,
+                      date: formatShortDate(doc.issueDate || doc.createdAt),
+                      subtitle: doc.description || vehicle.registration,
+                      sourceLabel:
+                        doc.source === 'verified_garage'
+                          ? 'Verified garage upload'
+                          : 'Owner upload',
+                      statusLabel: doc.verificationStatus.toUpperCase(),
+                      isBackendMetadata: true,
+                    })
+                  }
+                >
+                  <View style={styles.serviceTopLine}>
+                    <Text style={styles.serviceTitle}>{doc.title}</Text>
+                    <View style={styles.passportBadgeBlue}>
+                      <Text style={styles.passportBadgeBlueText}>Inspect</Text>
+                    </View>
                   </View>
-                </View>
-
-                <Text style={styles.serviceMeta}>{record.meta}</Text>
-                <Text style={styles.serviceCost}>{record.cost}</Text>
+                  <Text style={styles.serviceMeta}>
+                    {doc.documentType} · {doc.originalName || doc.fileName}
+                    {doc.expiryDate ? ` · Expires ${formatShortDate(doc.expiryDate)}` : ''}
+                  </Text>
+                </TouchableOpacity>
+                {idx < documents.length - 1 ? <View style={styles.divider} /> : null}
               </View>
+            ))
+          )}
+        </View>
 
-              {index < RECENT_SERVICE_HISTORY.length - 1 ? (
-                <View style={styles.divider} />
-              ) : null}
-            </View>
-          ))}
+        {/* 8. RECENT SERVICE HISTORY CARD */}
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Recent service history</Text>
+          <Text style={styles.cardSubtitle}>
+            Verified garage and self-reported maintenance logs.
+          </Text>
 
           <View style={styles.divider} />
+
+          {recentServices.length === 0 ? (
+            <Text style={{ fontSize: 13, color: '#64748b', paddingVertical: 8 }}>
+              No service records logged for this vehicle yet.
+            </Text>
+          ) : (
+            recentServices.map((record, index) => {
+              const isVerified = record.recordSource === 'verified_garage';
+              const garageLabel =
+                record.garageName ||
+                (record.garageId && typeof record.garageId === 'object'
+                  ? record.garageId.workshopName || record.garageId.fullName
+                  : undefined) ||
+                (isVerified ? 'Verified Garage' : 'Owner Self-Reported');
+              return (
+                <View key={record._id}>
+                  <View style={styles.serviceRow}>
+                    <View style={styles.serviceTopLine}>
+                      <Text style={styles.serviceTitle}>{record.serviceType}</Text>
+                      <View
+                        style={
+                          isVerified ? styles.statusBadgeGreen : styles.passportBadgeBlue
+                        }
+                      >
+                        <Ionicons
+                          name={isVerified ? 'checkmark-circle' : 'person-outline'}
+                          size={10}
+                          color={isVerified ? '#15803d' : '#0056A2'}
+                        />
+                        <Text
+                          style={
+                            isVerified
+                              ? styles.statusBadgeGreenText
+                              : styles.passportBadgeBlueText
+                          }
+                        >
+                          {isVerified ? 'VERIFIED' : 'SELF-REPORTED'}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <Text style={styles.serviceMeta}>
+                      {formatShortDate(record.serviceDate)} · {garageLabel} ·{' '}
+                      {record.mileage.toLocaleString()} km
+                    </Text>
+                    <Text style={styles.serviceCost}>{formatLkr(record.totalCost)}</Text>
+                  </View>
+
+                  {index < recentServices.length - 1 ? (
+                    <View style={styles.divider} />
+                  ) : null}
+                </View>
+              );
+            })
+          )}
+
+          <View style={styles.divider} />
+
+          {onAddManualServicePress ? (
+            <TouchableOpacity
+              style={[styles.transferRecordsButton, { marginBottom: 8 }]}
+              onPress={() => onAddManualServicePress(vehicle)}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="add-circle-outline" size={15} color="#0056A2" />
+              <Text style={styles.transferRecordsButtonText}>
+                Add manual service record
+              </Text>
+            </TouchableOpacity>
+          ) : null}
 
           <TouchableOpacity
             style={styles.viewHistoryButton}
@@ -428,6 +725,12 @@ export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
           </TouchableOpacity>
         </View>
       </ScrollView>
+
+      <DocumentPreviewModal
+        visible={Boolean(previewDoc)}
+        document={previewDoc}
+        onClose={() => setPreviewDoc(null)}
+      />
 
       {/* 8. BOTTOM NAVIGATION */}
       <View style={styles.bottomTabBar}>

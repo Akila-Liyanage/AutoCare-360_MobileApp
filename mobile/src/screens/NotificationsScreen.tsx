@@ -1,5 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
+  RefreshControl,
   StyleSheet,
   Text,
   View,
@@ -8,18 +10,25 @@ import {
   Pressable,
   ScrollView,
   Image,
-  SafeAreaView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { notificationsService } from '../services/notifications.service';
+import { ApiError } from '../types/api.types';
+import {
+  AppNotification,
+  formatShortDate,
+  formatVehicleRefLabel,
+} from '../types/domain.types';
 
 export type NotificationBadgeType =
   | 'High priority'
-  | 'Verified'
-  | 'Success'
+  | 'Unread'
+  | 'Read'
   | 'Reminder'
   | 'Action required';
 
-type NotificationFilter = 'All' | NotificationBadgeType;
+type NotificationFilter = 'All' | 'Unread' | 'High priority' | 'Read';
 
 export type NotificationItem = {
   id: string;
@@ -33,105 +42,65 @@ export type NotificationItem = {
 
 const FILTER_OPTIONS: NotificationFilter[] = [
   'All',
+  'Unread',
   'High priority',
-  'Verified',
-  'Success',
-  'Reminder',
-  'Action required',
+  'Read',
 ];
 
-export const STATIC_NOTIFICATIONS: NotificationItem[] = [
-  {
-    id: 'notif-1',
-    section: 'today',
-    title: 'Service due in 500 km',
-    subtitle: 'WP ABC-1234 · Toyota Aqua',
-    badge: 'High priority',
-    timestamp: '10:42 AM',
-    icon: 'alert-circle-outline',
-  },
-  {
-    id: 'notif-2',
-    section: 'today',
-    title: 'Maintenance record verified',
-    subtitle: 'Perera Auto Works published record AC-9821',
-    badge: 'Verified',
-    timestamp: '9:18 AM',
-    icon: 'shield-checkmark-outline',
-  },
-  {
-    id: 'notif-3',
-    section: 'today',
-    title: 'Quotation accepted',
-    subtitle: 'Kaveesha P. approved QT-2026-091',
-    badge: 'Success',
-    timestamp: '8:36 AM',
-    icon: 'checkmark-circle-outline',
-  },
-  {
-    id: 'notif-4',
-    section: 'earlier',
-    title: 'Secure link expires tomorrow',
-    subtitle: 'Insurance inspection access',
-    badge: 'Reminder',
-    timestamp: 'Yesterday',
-    icon: 'time-outline',
-  },
-  {
-    id: 'notif-5',
-    section: 'earlier',
-    title: 'OCR extraction needs review',
-    subtitle: 'Invoice INV-1042 has 2 uncertain values',
-    badge: 'Action required',
-    timestamp: '18 Sep',
-    icon: 'document-text-outline',
-  },
-];
-
-const getBadgeTheme = (
-  badge: NotificationBadgeType
-): { bg: string; border: string; text: string; iconBg: string } => {
-  switch (badge) {
-    case 'High priority':
-      return {
-        bg: '#fef2f2',
-        border: '#fecaca',
-        text: '#dc2626',
-        iconBg: '#fef2f2',
-      };
-    case 'Verified':
-      return {
-        bg: '#f0fdf4',
-        border: '#bbf7d0',
-        text: '#15803d',
-        iconBg: '#f0fdf4',
-      };
-    case 'Success':
-      return {
-        bg: '#ecfdf5',
-        border: '#a7f3d0',
-        text: '#047857',
-        iconBg: '#ecfdf5',
-      };
-    case 'Reminder':
-      return {
-        bg: '#ebf5ff',
-        border: '#bfdbfe',
-        text: '#0056A2',
-        iconBg: '#ebf5ff',
-      };
-    case 'Action required':
-      return {
-        bg: '#fffbeb',
-        border: '#fde68a',
-        text: '#b45309',
-        iconBg: '#fffbeb',
-      };
+const getNotificationTheme = (
+  item: AppNotification
+): {
+  bg: string;
+  border: string;
+  text: string;
+  iconBg: string;
+  icon: React.ComponentProps<typeof Ionicons>['name'];
+  badgeLabel: string;
+} => {
+  if (item.priority === 'high') {
+    return {
+      bg: '#fef2f2',
+      border: '#fecaca',
+      text: '#dc2626',
+      iconBg: '#fef2f2',
+      icon: 'alert-circle-outline',
+      badgeLabel: item.status === 'unread' ? 'High priority · Unread' : 'High priority',
+    };
   }
+  if (item.status === 'unread') {
+    return {
+      bg: '#ebf5ff',
+      border: '#bfdbfe',
+      text: '#0056A2',
+      iconBg: '#ebf5ff',
+      icon: 'notifications-outline',
+      badgeLabel: 'Unread',
+    };
+  }
+  return {
+    bg: '#f0fdf4',
+    border: '#bbf7d0',
+    text: '#15803d',
+    iconBg: '#f0fdf4',
+    icon: 'checkmark-circle-outline',
+    badgeLabel: 'Read',
+  };
+};
+
+const isTodayIso = (iso?: string | null): boolean => {
+  if (!iso) return false;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return false;
+  const now = new Date();
+  return (
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  );
 };
 
 export type NotificationsScreenProps = {
-  notifications?: NotificationItem[];
+  onUnreadCountChange?: (count: number) => void;
   onHomePress: () => void;
   onVehiclesPress: () => void;
   onRecordsPress: () => void;
@@ -141,7 +110,7 @@ export type NotificationsScreenProps = {
 };
 
 export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({
-  notifications = STATIC_NOTIFICATIONS,
+  onUnreadCountChange,
   onHomePress,
   onVehiclesPress,
   onRecordsPress,
@@ -149,75 +118,212 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({
   onSchedulePress,
   onMenuPress,
 }) => {
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [unreadCount, setUnreadCount] = useState<number>(0);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [markingAll, setMarkingAll] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [showFilters, setShowFilters] = useState<boolean>(false);
   const [selectedFilter, setSelectedFilter] = useState<NotificationFilter>('All');
+
+  const loadNotifications = useCallback(
+    async (isRefresh = false) => {
+      if (isRefresh) setRefreshing(true);
+      else setLoading(true);
+      setErrorMsg(null);
+      try {
+        const res = await notificationsService.getNotifications();
+        setNotifications(res.notifications);
+        setUnreadCount(res.unreadCount);
+        onUnreadCountChange?.(res.unreadCount);
+      } catch (err) {
+        setErrorMsg(
+          err instanceof ApiError
+            ? err.message
+            : 'Unable to load notifications right now.'
+        );
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [onUnreadCountChange]
+  );
+
+  useEffect(() => {
+    loadNotifications(false);
+  }, [loadNotifications]);
+
+  const handleToggleRead = async (item: AppNotification) => {
+    if (busyId) return;
+    setBusyId(item._id);
+    setErrorMsg(null);
+    try {
+      const updated =
+        item.status === 'unread'
+          ? await notificationsService.markAsRead(item._id)
+          : await notificationsService.markAsUnread(item._id);
+      setNotifications((prev) => {
+        const next = prev.map((n) => (n._id === updated._id ? updated : n));
+        const nextUnread = next.filter((n) => n.status === 'unread').length;
+        setUnreadCount(nextUnread);
+        onUnreadCountChange?.(nextUnread);
+        return next;
+      });
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to update notification status.'
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    if (markingAll || unreadCount === 0) return;
+    setMarkingAll(true);
+    setErrorMsg(null);
+    try {
+      await notificationsService.markAllRead();
+      setNotifications((prev) =>
+        prev.map((n) => ({ ...n, status: 'read' as const }))
+      );
+      setUnreadCount(0);
+      onUnreadCountChange?.(0);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to mark all notifications read.'
+      );
+    } finally {
+      setMarkingAll(false);
+    }
+  };
+
+  const handleDismiss = async (item: AppNotification) => {
+    if (busyId) return;
+    setBusyId(item._id);
+    setErrorMsg(null);
+    try {
+      await notificationsService.dismissNotification(item._id);
+      setNotifications((prev) => {
+        const next = prev.filter((n) => n._id !== item._id);
+        const nextUnread = next.filter((n) => n.status === 'unread').length;
+        setUnreadCount(nextUnread);
+        onUnreadCountChange?.(nextUnread);
+        return next;
+      });
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to dismiss notification.'
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const filteredNotifications = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
 
     return notifications.filter((item) => {
-      const matchesFilter =
-        selectedFilter === 'All' || item.badge === selectedFilter;
-      if (!matchesFilter) {
-        return false;
-      }
+      if (selectedFilter === 'Unread' && item.status !== 'unread') return false;
+      if (selectedFilter === 'Read' && item.status !== 'read') return false;
+      if (selectedFilter === 'High priority' && item.priority !== 'high') return false;
 
-      if (!query) {
-        return true;
-      }
+      if (!query) return true;
 
       return (
         item.title.toLowerCase().includes(query) ||
-        item.subtitle.toLowerCase().includes(query) ||
-        item.badge.toLowerCase().includes(query)
+        item.message.toLowerCase().includes(query) ||
+        item.type.toLowerCase().includes(query)
       );
     });
   }, [notifications, searchQuery, selectedFilter]);
 
   const todayItems = useMemo(
-    () => filteredNotifications.filter((item) => item.section === 'today'),
+    () => filteredNotifications.filter((item) => isTodayIso(item.createdAt)),
     [filteredNotifications]
   );
 
   const earlierItems = useMemo(
-    () => filteredNotifications.filter((item) => item.section === 'earlier'),
+    () => filteredNotifications.filter((item) => !isTodayIso(item.createdAt)),
     [filteredNotifications]
   );
 
-  const renderNotificationRow = (
-    item: NotificationItem,
-    isLast: boolean
-  ) => {
-    const theme = getBadgeTheme(item.badge);
+  const renderNotificationRow = (item: AppNotification, isLast: boolean) => {
+    const theme = getNotificationTheme(item);
+    const vehicleText = item.vehicleId
+      ? formatVehicleRefLabel(item.vehicleId, '')
+      : '';
+    const isBusy = busyId === item._id;
 
     return (
-      <View key={item.id}>
-        <View style={[styles.notificationRow, isLast ? styles.notificationRowLast : null]}>
+      <View key={item._id}>
+        <TouchableOpacity
+          activeOpacity={0.75}
+          onPress={() => handleToggleRead(item)}
+          disabled={isBusy}
+          style={[
+            styles.notificationRow,
+            isLast ? styles.notificationRowLast : null,
+            item.status === 'unread' ? { backgroundColor: '#f8fbff' } : null,
+          ]}
+        >
           <View style={[styles.notifIconBox, { backgroundColor: theme.iconBg }]}>
-            <Ionicons name={item.icon} size={18} color={theme.text} />
+            <Ionicons name={theme.icon} size={18} color={theme.text} />
           </View>
 
           <View style={styles.notifContentCol}>
             <View style={styles.notifTitleRow}>
               <Text style={styles.notifTitle}>{item.title}</Text>
-              <Text style={styles.notifTime}>{item.timestamp}</Text>
+              <Text style={styles.notifTime}>{formatShortDate(item.createdAt)}</Text>
             </View>
 
-            <Text style={styles.notifSubtitle}>{item.subtitle}</Text>
+            <Text style={styles.notifSubtitle}>
+              {vehicleText ? `${vehicleText} · ${item.message}` : item.message}
+            </Text>
 
-            <View
-              style={[
-                styles.statusPill,
-                { backgroundColor: theme.bg, borderColor: theme.border },
-              ]}
-            >
-              <Text style={[styles.statusPillText, { color: theme.text }]}>
-                {item.badge}
-              </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 6 }}>
+              <View
+                style={[
+                  styles.statusPill,
+                  { backgroundColor: theme.bg, borderColor: theme.border },
+                ]}
+              >
+                <Text style={[styles.statusPillText, { color: theme.text }]}>
+                  {theme.badgeLabel}
+                </Text>
+              </View>
+
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <TouchableOpacity
+                  onPress={() => handleToggleRead(item)}
+                  disabled={isBusy}
+                >
+                  <Text style={{ fontSize: 11.5, fontWeight: '600', color: '#0056A2' }}>
+                    {item.status === 'unread' ? 'Mark read' : 'Mark unread'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => handleDismiss(item)}
+                  disabled={isBusy}
+                >
+                  <Text style={{ fontSize: 11.5, fontWeight: '600', color: '#64748b' }}>
+                    Dismiss
+                  </Text>
+                </TouchableOpacity>
+              </View>
             </View>
           </View>
-        </View>
+        </TouchableOpacity>
 
         {!isLast ? <View style={styles.divider} /> : null}
       </View>
@@ -263,6 +369,13 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => loadNotifications(true)}
+            tintColor="#0056A2"
+          />
+        }
       >
         {/* 2. PAGE TITLE & SCHEDULE NOTIFICATION BUTTON */}
         <View style={styles.pageHeaderSection}>
@@ -280,8 +393,35 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({
           </View>
 
           <Text style={styles.pageSubtitle}>
-            Stay ahead of maintenance, verification and access activity.
+            {unreadCount > 0
+              ? `${unreadCount} unread notification${unreadCount === 1 ? '' : 's'} · Stay ahead of maintenance and access activity.`
+              : 'All caught up · Stay ahead of maintenance, verification and access activity.'}
           </Text>
+
+          {unreadCount > 0 ? (
+            <TouchableOpacity
+              style={{
+                marginTop: 8,
+                alignSelf: 'flex-start',
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 6,
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: 8,
+                backgroundColor: '#ebf5ff',
+                borderWidth: 1,
+                borderColor: '#bfdbfe',
+              }}
+              onPress={handleMarkAllRead}
+              disabled={markingAll}
+            >
+              <Ionicons name="checkmark-done-outline" size={14} color="#0056A2" />
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#0056A2' }}>
+                {markingAll ? 'Marking read...' : 'Mark all read'}
+              </Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
 
         {/* 3. SEARCH */}
@@ -350,26 +490,54 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({
           </View>
         ) : null}
 
-        {/* 4. TODAY & EARLIER CARDS (OR EMPTY SEARCH STATE) */}
-        {filteredNotifications.length === 0 ? (
+        {/* 4. LOADING / ERROR / TODAY & EARLIER CARDS (OR EMPTY STATE) */}
+        {loading ? (
+          <View style={styles.emptyCard}>
+            <ActivityIndicator size="large" color="#0056A2" />
+            <Text style={styles.emptySubtitle}>Loading notifications...</Text>
+          </View>
+        ) : errorMsg ? (
+          <View style={styles.emptyCard}>
+            <View style={styles.emptyIconCircle}>
+              <Ionicons name="alert-circle-outline" size={26} color="#dc2626" />
+            </View>
+            <Text style={styles.emptyTitle}>Could not load notifications</Text>
+            <Text style={styles.emptySubtitle}>{errorMsg}</Text>
+            <TouchableOpacity
+              style={styles.resetButton}
+              onPress={() => loadNotifications(false)}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.resetButtonText}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : filteredNotifications.length === 0 ? (
           <View style={styles.emptyCard}>
             <View style={styles.emptyIconCircle}>
               <Ionicons name="notifications-off-outline" size={26} color="#0056A2" />
             </View>
-            <Text style={styles.emptyTitle}>No matching notifications.</Text>
-            <Text style={styles.emptySubtitle}>
-              Try another search keyword or clear active filters.
+            <Text style={styles.emptyTitle}>
+              {notifications.length === 0
+                ? 'No notifications yet.'
+                : 'No matching notifications.'}
             </Text>
-            <TouchableOpacity
-              style={styles.resetButton}
-              onPress={() => {
-                setSearchQuery('');
-                setSelectedFilter('All');
-              }}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.resetButtonText}>Reset filters</Text>
-            </TouchableOpacity>
+            <Text style={styles.emptySubtitle}>
+              {notifications.length === 0
+                ? 'Schedule a reminder or check back when vehicle updates arrive.'
+                : 'Try another search keyword or clear active filters.'}
+            </Text>
+            {notifications.length > 0 ? (
+              <TouchableOpacity
+                style={styles.resetButton}
+                onPress={() => {
+                  setSearchQuery('');
+                  setSelectedFilter('All');
+                }}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.resetButtonText}>Reset filters</Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
         ) : (
           <>

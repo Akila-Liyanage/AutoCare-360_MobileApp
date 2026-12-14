@@ -1,147 +1,30 @@
-import React from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
+  RefreshControl,
   StyleSheet,
   Text,
   View,
   TouchableOpacity,
   ScrollView,
   Image,
-  SafeAreaView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { expensesService } from '../services/expenses.service';
+import { ApiError } from '../types/api.types';
+import {
+  ExpenseSummary,
+  formatLkr,
+} from '../types/domain.types';
+import { VehicleItem } from './VehiclesScreen';
 
-type SummaryMetricCard = {
-  id: string;
-  label: string;
-  value: string;
-  subtext: string;
-  icon: React.ComponentProps<typeof Ionicons>['name'];
-  iconColor: string;
-  iconBg: string;
-  valueColor: string;
-};
-
-type CategorySpendItem = {
-  id: string;
-  label: string;
-  amount: string;
-  percent: number;
-  barColor: string;
-};
-
-type UpcomingExpenseItem = {
-  id: string;
-  title: string;
-  meta: string;
-  amount: string;
-  icon: React.ComponentProps<typeof Ionicons>['name'];
-  iconColor: string;
-  iconBg: string;
-};
-
-const SUMMARY_CARDS: SummaryMetricCard[] = [
-  {
-    id: 'total-spend',
-    label: 'Total spend in 2026',
-    value: 'LKR 172,000',
-    subtext: 'LKR 169,000 service · LKR 3,000 recurring',
-    icon: 'wallet-outline',
-    iconColor: '#0056A2',
-    iconBg: '#ebf5ff',
-    valueColor: '#0f172a',
-  },
-  {
-    id: 'avg-service',
-    label: 'Average service cost',
-    value: 'LKR 42,250',
-    subtext: 'Across 4 verified service invoices',
-    icon: 'stats-chart-outline',
-    iconColor: '#0891b2',
-    iconBg: '#e0f7fa',
-    valueColor: '#0f172a',
-  },
-  {
-    id: 'paid-invoices',
-    label: 'Paid invoices',
-    value: '5 of 5',
-    subtext: 'No overdue payments',
-    icon: 'checkmark-done-circle-outline',
-    iconColor: '#16a34a',
-    iconBg: '#f0fdf4',
-    valueColor: '#15803d',
-  },
-  {
-    id: 'upcoming-90',
-    label: 'Upcoming 90 days',
-    value: 'LKR 38,500',
-    subtext: 'AI estimate · 2 expected costs',
-    icon: 'calendar-outline',
-    iconColor: '#d97706',
-    iconBg: '#fffbeb',
-    valueColor: '#0f172a',
-  },
-];
-
-const CATEGORY_SPEND: CategorySpendItem[] = [
-  {
-    id: 'repairs',
-    label: 'Repairs & parts',
-    amount: 'LKR 120,000',
-    percent: 70,
-    barColor: '#0056A2',
-  },
-  {
-    id: 'diagnostics',
-    label: 'Diagnostics',
-    amount: 'LKR 28,500',
-    percent: 17,
-    barColor: '#0891b2',
-  },
-  {
-    id: 'maintenance',
-    label: 'Maintenance',
-    amount: 'LKR 12,000',
-    percent: 7,
-    barColor: '#0d9488',
-  },
-  {
-    id: 'tyres',
-    label: 'Tyres & safety',
-    amount: 'LKR 8,500',
-    percent: 5,
-    barColor: '#16a34a',
-  },
-  {
-    id: 'subscriptions',
-    label: 'Subscriptions',
-    amount: 'LKR 3,000',
-    percent: 2,
-    barColor: '#64748b',
-  },
-];
-
-const RECURRING_AND_UPCOMING: UpcomingExpenseItem[] = [
-  {
-    id: 'sub-1',
-    title: 'Connected services subscription',
-    meta: '01 Oct 2026 · recurring monthly',
-    amount: 'LKR 3,000',
-    icon: 'repeat-outline',
-    iconColor: '#0056A2',
-    iconBg: '#ebf5ff',
-  },
-  {
-    id: 'tyre-res-2',
-    title: 'Tyre replacement reserve',
-    meta: 'AI estimate · due near 86,000 km',
-    amount: 'LKR 35,500',
-    icon: 'sparkles-outline',
-    iconColor: '#d97706',
-    iconBg: '#fffbeb',
-  },
-];
+const CATEGORY_COLORS = ['#0056A2', '#0891b2', '#0d9488', '#16a34a', '#d97706', '#64748b'];
 
 export type ExpenseTrackingScreenProps = {
+  vehicle?: VehicleItem | null;
+  onBack?: () => void;
+  backLabel?: string;
   onHomePress: () => void;
   onVehiclesPress: () => void;
   onRecordsPress: () => void;
@@ -154,6 +37,9 @@ export type ExpenseTrackingScreenProps = {
 };
 
 export const ExpenseTrackingScreen: React.FC<ExpenseTrackingScreenProps> = ({
+  vehicle,
+  onBack,
+  backLabel = 'Back to Records',
   onHomePress,
   onVehiclesPress,
   onRecordsPress,
@@ -164,6 +50,109 @@ export const ExpenseTrackingScreen: React.FC<ExpenseTrackingScreenProps> = ({
   onAddExpensePress,
   onMenuPress,
 }) => {
+  const [summary, setSummary] = useState<ExpenseSummary | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+
+  const loadSummary = useCallback(
+    async (isRefresh = false) => {
+      if (isRefresh) setRefreshing(true);
+      else setLoading(true);
+      setErrorMsg(null);
+      try {
+        const res = await expensesService.getExpenseSummary(vehicle?.id);
+        setSummary(res);
+      } catch (err) {
+        setErrorMsg(
+          err instanceof ApiError
+            ? err.message
+            : 'Unable to load expense summary right now.'
+        );
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [vehicle?.id]
+  );
+
+  useEffect(() => {
+    loadSummary(false);
+  }, [loadSummary]);
+
+  const handleExportCsv = () => {
+    setExportNotice(
+      'CSV file export is deferred to native file-sharing support and is not available yet.'
+    );
+    onExportCsvPress?.();
+  };
+
+  const summaryCards = useMemo(() => {
+    const total = summary?.totalExpense ?? 0;
+    const count = summary?.expenseCount ?? 0;
+    const avg = count > 0 ? Math.round(total / count) : 0;
+    const serviceTotal = summary?.serviceExpenseTotal ?? 0;
+    const manualTotal = summary?.manualExpenseTotal ?? 0;
+    return [
+      {
+        id: 'total-spend',
+        label: 'Total recorded spend',
+        value: formatLkr(total),
+        subtext: `${count} recorded item${count === 1 ? '' : 's'}`,
+        icon: 'wallet-outline' as const,
+        iconColor: '#0056A2',
+        iconBg: '#ebf5ff',
+        valueColor: '#0f172a',
+      },
+      {
+        id: 'avg-expense',
+        label: 'Average expense',
+        value: formatLkr(avg),
+        subtext: count > 0 ? 'Across all logged entries' : 'No entries logged yet',
+        icon: 'stats-chart-outline' as const,
+        iconColor: '#0891b2',
+        iconBg: '#e0f7fa',
+        valueColor: '#0f172a',
+      },
+      {
+        id: 'service-spend',
+        label: 'Service records',
+        value: formatLkr(serviceTotal),
+        subtext: 'Linked from service history',
+        icon: 'checkmark-done-circle-outline' as const,
+        iconColor: '#16a34a',
+        iconBg: '#f0fdf4',
+        valueColor: '#15803d',
+      },
+      {
+        id: 'manual-spend',
+        label: 'Manual expenses',
+        value: formatLkr(manualTotal),
+        subtext: 'Owner-entered expenses',
+        icon: 'calendar-outline' as const,
+        iconColor: '#d97706',
+        iconBg: '#fffbeb',
+        valueColor: '#0f172a',
+      },
+    ];
+  }, [summary]);
+
+  const categorySpend = useMemo(() => {
+    const list = summary?.categoryBreakdown ?? [];
+    const total = summary?.totalExpense || 0;
+    return list.map((item, idx) => ({
+      id: item.category,
+      label: item.category,
+      amount: formatLkr(item.total),
+      percent: total > 0 ? Math.max(4, Math.round((item.total / total) * 100)) : 0,
+      barColor: CATEGORY_COLORS[idx % CATEGORY_COLORS.length],
+    }));
+  }, [summary]);
+
+  const monthlyBreakdown = summary?.monthlyBreakdown ?? [];
+
   return (
     <SafeAreaView style={styles.safeArea}>
       {/* 1. WHITE HEADER */}
@@ -203,9 +192,28 @@ export const ExpenseTrackingScreen: React.FC<ExpenseTrackingScreenProps> = ({
         style={styles.scrollView}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => loadSummary(true)}
+            tintColor="#0056A2"
+          />
+        }
       >
         {/* 2. PAGE HEADER + TOP ACTIONS */}
         <View style={styles.pageHeaderSection}>
+          {onBack ? (
+            <TouchableOpacity
+              style={styles.backButton}
+              onPress={onBack}
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <Ionicons name="arrow-back" size={16} color="#0056A2" />
+              <Text style={styles.backButtonText}>{backLabel}</Text>
+            </TouchableOpacity>
+          ) : null}
+
           <Text style={styles.pageEyebrow}>OWNER FINANCES</Text>
           <Text style={styles.pageTitle}>Expense tracking</Text>
           <Text style={styles.pageSubtitle}>
@@ -215,7 +223,7 @@ export const ExpenseTrackingScreen: React.FC<ExpenseTrackingScreenProps> = ({
           <View style={styles.topActionsRow}>
             <TouchableOpacity
               style={styles.exportButton}
-              onPress={() => onExportCsvPress?.()}
+              onPress={handleExportCsv}
               activeOpacity={0.8}
             >
               <Ionicons name="download-outline" size={14} color="#475569" />
@@ -231,11 +239,39 @@ export const ExpenseTrackingScreen: React.FC<ExpenseTrackingScreenProps> = ({
               <Text style={styles.addExpenseButtonText}>Add expense</Text>
             </TouchableOpacity>
           </View>
+
+          {exportNotice ? (
+            <View style={styles.exportNoticeBanner}>
+              <Ionicons name="information-circle-outline" size={15} color="#475569" />
+              <Text style={styles.exportNoticeText}>{exportNotice}</Text>
+            </View>
+          ) : null}
         </View>
 
+        {loading ? (
+          <View style={[styles.card, { alignItems: 'center', paddingVertical: 28, gap: 8 }]}>
+            <ActivityIndicator size="large" color="#0056A2" />
+            <Text style={styles.cardSubtitle}>Loading expense summary...</Text>
+          </View>
+        ) : errorMsg ? (
+          <View style={[styles.card, { gap: 10 }]}>
+            <Text style={[styles.cardTitle, { color: '#dc2626' }]}>
+              Could not load expenses
+            </Text>
+            <Text style={styles.cardSubtitle}>{errorMsg}</Text>
+            <TouchableOpacity
+              style={styles.addExpenseButton}
+              onPress={() => loadSummary(false)}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.addExpenseButtonText}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+        <>
         {/* 3. FOUR COMPACT SUMMARY CARDS */}
         <View style={styles.summaryGrid}>
-          {SUMMARY_CARDS.map((card) => (
+          {summaryCards.map((card) => (
             <View key={card.id} style={styles.summaryCard}>
               <View style={[styles.summaryIconBox, { backgroundColor: card.iconBg }]}>
                 <Ionicons name={card.icon} size={17} color={card.iconColor} />
@@ -256,14 +292,19 @@ export const ExpenseTrackingScreen: React.FC<ExpenseTrackingScreenProps> = ({
               <Ionicons name="receipt-outline" size={18} color="#0056A2" />
             </View>
             <View style={styles.heroSpendBadge}>
-              <Text style={styles.heroSpendBadgeText}>2026 VERIFIED</Text>
+              <Text style={styles.heroSpendBadgeText}>
+                {vehicle ? vehicle.registration : 'ALL VEHICLES'}
+              </Text>
             </View>
           </View>
 
-          <Text style={styles.heroSpendTitle}>Total spend in 2026</Text>
-          <Text style={styles.heroSpendAmount}>LKR 172,000</Text>
+          <Text style={styles.heroSpendTitle}>Total recorded spend</Text>
+          <Text style={styles.heroSpendAmount}>
+            {formatLkr(summary?.totalExpense ?? 0)}
+          </Text>
           <Text style={styles.heroSpendSubtext}>
-            LKR 169,000 service · LKR 3,000 recurring
+            {formatLkr(summary?.serviceExpenseTotal ?? 0)} service ·{' '}
+            {formatLkr(summary?.manualExpenseTotal ?? 0)} manual
           </Text>
 
           <TouchableOpacity
@@ -283,95 +324,86 @@ export const ExpenseTrackingScreen: React.FC<ExpenseTrackingScreenProps> = ({
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Spend by category</Text>
           <Text style={styles.cardSubtitle}>
-            Tesla Model S Plaid · 01 Jan–30 Sep 2026
+            {vehicle ? `${vehicle.name} · ${vehicle.registration}` : 'All registered vehicles'}
           </Text>
 
           <View style={styles.divider} />
 
-          <View style={styles.categoryList}>
-            {CATEGORY_SPEND.map((item) => (
-              <View key={item.id} style={styles.categoryRow}>
-                <View style={styles.categoryLabelRow}>
-                  <Text style={styles.categoryLabel}>{item.label}</Text>
-                  <Text style={styles.categoryAmount}>{item.amount}</Text>
-                </View>
-
-                <View style={styles.barTrack}>
-                  <View
-                    style={[
-                      styles.barFill,
-                      {
-                        width: `${item.percent}%`,
-                        backgroundColor: item.barColor,
-                      },
-                    ]}
-                  />
-                </View>
-              </View>
-            ))}
-          </View>
-        </View>
-
-        {/* 6. RECURRING & UPCOMING CARD */}
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Recurring &amp; upcoming</Text>
-          <Text style={styles.cardSubtitle}>Planned and AI-estimated costs</Text>
-
-          <View style={styles.divider} />
-
-          {RECURRING_AND_UPCOMING.map((item, idx) => (
-            <View key={item.id}>
-              <View
-                style={[
-                  styles.upcomingRow,
-                  idx === RECURRING_AND_UPCOMING.length - 1
-                    ? styles.upcomingRowLast
-                    : null,
-                ]}
-              >
-                <View
-                  style={[styles.upcomingIconBox, { backgroundColor: item.iconBg }]}
-                >
-                  <Ionicons name={item.icon} size={18} color={item.iconColor} />
-                </View>
-
-                <View style={styles.upcomingTextCol}>
-                  <Text style={styles.upcomingTitle}>{item.title}</Text>
-                  <Text style={styles.upcomingMeta}>{item.meta}</Text>
-                </View>
-
-                <Text style={styles.upcomingAmount}>{item.amount}</Text>
-              </View>
-
-              {idx < RECURRING_AND_UPCOMING.length - 1 ? (
-                <View style={styles.divider} />
-              ) : null}
-            </View>
-          ))}
-        </View>
-
-        {/* 7. ANNUAL MAINTENANCE BUDGET CARD */}
-        <View style={styles.card}>
-          <View style={styles.budgetHeaderRow}>
-            <Text style={styles.cardTitle}>Annual maintenance budget</Text>
-            <Text style={styles.budgetPercent}>72%</Text>
-          </View>
-
-          <Text style={styles.budgetUsageText}>
-            LKR 172,000 of LKR 240,000 used
-          </Text>
-
-          <View style={styles.budgetTrack}>
-            <View style={[styles.budgetFill, { width: '72%' }]} />
-          </View>
-
-          <View style={styles.budgetFooterRow}>
-            <Ionicons name="shield-checkmark-outline" size={14} color="#16a34a" />
-            <Text style={styles.budgetFooterText}>
-              LKR 68,000 remaining through 31 Dec 2026.
+          {categorySpend.length === 0 ? (
+            <Text style={[styles.cardSubtitle, { paddingVertical: 8 }]}>
+              No expenses recorded yet. Tap &quot;Add expense&quot; above to log your first entry.
             </Text>
-          </View>
+          ) : (
+            <View style={styles.categoryList}>
+              {categorySpend.map((item) => (
+                <View key={item.id} style={styles.categoryRow}>
+                  <View style={styles.categoryLabelRow}>
+                    <Text style={styles.categoryLabel}>{item.label}</Text>
+                    <Text style={styles.categoryAmount}>{item.amount}</Text>
+                  </View>
+
+                  <View style={styles.barTrack}>
+                    <View
+                      style={[
+                        styles.barFill,
+                        {
+                          width: `${item.percent}%`,
+                          backgroundColor: item.barColor,
+                        },
+                      ]}
+                    />
+                  </View>
+                </View>
+              ))}
+            </View>
+          )}
         </View>
+
+        {/* 6. MONTHLY BREAKDOWN CARD */}
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Monthly breakdown</Text>
+          <Text style={styles.cardSubtitle}>Recorded expenses grouped by month</Text>
+
+          <View style={styles.divider} />
+
+          {monthlyBreakdown.length === 0 ? (
+            <Text style={[styles.cardSubtitle, { paddingVertical: 8 }]}>
+              No monthly expense totals available yet.
+            </Text>
+          ) : (
+            monthlyBreakdown.map((item, idx) => (
+              <View key={item.month}>
+                <View
+                  style={[
+                    styles.upcomingRow,
+                    idx === monthlyBreakdown.length - 1
+                      ? styles.upcomingRowLast
+                      : null,
+                  ]}
+                >
+                  <View style={[styles.upcomingIconBox, { backgroundColor: '#ebf5ff' }]}>
+                    <Ionicons name="calendar-outline" size={18} color="#0056A2" />
+                  </View>
+
+                  <View style={styles.upcomingTextCol}>
+                    <Text style={styles.upcomingTitle}>{item.month}</Text>
+                    <Text style={styles.upcomingMeta}>
+                      {item.count} expense{item.count === 1 ? '' : 's'}
+                    </Text>
+                  </View>
+
+                  <Text style={styles.upcomingAmount}>{formatLkr(item.total)}</Text>
+                </View>
+
+                {idx < monthlyBreakdown.length - 1 ? (
+                  <View style={styles.divider} />
+                ) : null}
+              </View>
+            ))
+          )}
+        </View>
+        </>
+        )}
       </ScrollView>
 
       {/* 8. BOTTOM NAVIGATION (NO TAB ACTIVE — SECONDARY FINANCE SCREEN) */}
@@ -473,6 +505,37 @@ const styles = StyleSheet.create({
   },
   pageHeaderSection: {
     marginBottom: 16,
+  },
+  backButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 5,
+    marginBottom: 10,
+  },
+  backButtonText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#0056A2',
+  },
+  exportNoticeBanner: {
+    marginTop: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 10,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+  },
+  exportNoticeText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#475569',
+    lineHeight: 17,
   },
   pageEyebrow: {
     fontSize: 10.5,

@@ -1,6 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Modal,
+  RefreshControl,
   StyleSheet,
   Text,
   View,
@@ -11,11 +13,20 @@ import {
   Platform,
   ScrollView,
   Image,
-  SafeAreaView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { VehicleItem } from './VehiclesScreen';
 import { DEFAULT_OWNER_PROFILE, OwnerProfileData } from './EditProfileScreen';
+import { transfersService } from '../services/transfers.service';
+import { vehiclesService } from '../services/vehicles.service';
+import { ApiError } from '../types/api.types';
+import {
+  formatShortDate,
+  formatVehicleRefLabel,
+  HealthScoreAssessment,
+  TransferRequest,
+} from '../types/domain.types';
 
 export type TransferVehicleRecordsScreenProps = {
   vehicle?: VehicleItem | null;
@@ -26,7 +37,8 @@ export type TransferVehicleRecordsScreenProps = {
   onVehiclesPress: () => void;
   onRecordsPress: () => void;
   onProfilePress: () => void;
-  onEditDetailsPress?: () => void;
+  onEditDetailsPress?: (vehicle: VehicleItem) => void;
+  onTransferCompleted?: () => void;
   onNotificationsPress?: () => void;
   onMenuPress?: () => void;
 };
@@ -38,13 +50,13 @@ type TransferModalErrors = {
 
 const formatRecordedMileage = (mileage?: string): string => {
   if (!mileage) {
-    return '85,240 km (Verified)';
+    return '0 km';
   }
   const numeric = Number(mileage.replace(/[^\d]/g, ''));
-  if (!Number.isFinite(numeric) || numeric <= 0) {
-    return `${mileage} km (Verified)`;
+  if (!Number.isFinite(numeric) || numeric < 0) {
+    return `${mileage} km`;
   }
-  return `${numeric.toLocaleString()} km (Verified)`;
+  return `${numeric.toLocaleString()} km`;
 };
 
 export const TransferVehicleRecordsScreen: React.FC<
@@ -59,6 +71,7 @@ export const TransferVehicleRecordsScreen: React.FC<
   onRecordsPress,
   onProfilePress,
   onEditDetailsPress,
+  onTransferCompleted,
   onNotificationsPress,
   onMenuPress,
 }) => {
@@ -66,37 +79,76 @@ export const TransferVehicleRecordsScreen: React.FC<
   const [showTransferModal, setShowTransferModal] = useState<boolean>(false);
   const [newOwnerName, setNewOwnerName] = useState<string>('');
   const [newOwnerEmail, setNewOwnerEmail] = useState<string>('');
+  const [transferReason, setTransferReason] = useState<string>('');
   const [modalErrors, setModalErrors] = useState<TransferModalErrors>({});
 
-  // Local-only session preview state (no backend/blockchain submission)
-  const [localTransferredOwner, setLocalTransferredOwner] = useState<string | null>(
-    null
+  const [outgoingTransfers, setOutgoingTransfers] = useState<TransferRequest[]>([]);
+  const [incomingTransfers, setIncomingTransfers] = useState<TransferRequest[]>([]);
+  const [health, setHealth] = useState<HealthScoreAssessment | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [busyTransferId, setBusyTransferId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successNotice, setSuccessNotice] = useState<string | null>(null);
+
+  const loadTransferData = useCallback(
+    async (isRefresh = false) => {
+      if (isRefresh) setRefreshing(true);
+      else setLoading(true);
+      setErrorMsg(null);
+      try {
+        const [outRes, inRes, healthRes] = await Promise.allSettled([
+          transfersService.getOutgoingTransfers(),
+          transfersService.getIncomingTransfers(),
+          vehicle?.id
+            ? vehiclesService.getVehicleHealthScore(vehicle.id)
+            : Promise.resolve(null),
+        ]);
+
+        if (outRes.status === 'fulfilled') {
+          setOutgoingTransfers(outRes.value);
+        } else {
+          const err = outRes.reason;
+          setErrorMsg(
+            err instanceof ApiError
+              ? err.message
+              : 'Unable to load outgoing transfer requests.'
+          );
+        }
+        if (inRes.status === 'fulfilled') {
+          setIncomingTransfers(inRes.value);
+        }
+        if (healthRes.status === 'fulfilled') {
+          setHealth(healthRes.value);
+        }
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [vehicle?.id]
   );
-  const [localPreviewNotice, setLocalPreviewNotice] = useState<string | null>(null);
 
-  const vehicleName = vehicle?.name || 'Tesla Model S Plaid';
-  const registrationNumber = vehicle?.registration || 'WP ABC-1234';
-  const vinNumber = vehicle?.vin || 'NHP10-23648102';
-  const engineNumber = vehicle?.engineNumber || '1NZ-FXE-45812';
-  const vehicleCategory = vehicle?.category || 'Motor Car (Hybrid)';
-  const manufacturer = vehicle?.make || 'Toyota Motor Corporation';
-  const modelVariant = vehicle?.model || 'Aqua 1.5 S';
-  const yearOfManufacture = vehicle?.year || '2018';
+  useEffect(() => {
+    loadTransferData(false);
+  }, [loadTransferData]);
+
+  const vehicleName = vehicle?.name || 'No vehicle selected';
+  const registrationNumber = vehicle?.registration || 'Not provided';
+  const vinNumber = vehicle?.vin || 'Not provided';
+  const engineNumber = vehicle?.engineNumber || 'Not provided';
+  const vehicleCategory = vehicle?.category || 'Not provided';
+  const manufacturer = vehicle?.make || 'Not provided';
+  const modelVariant = vehicle?.model || 'Not provided';
+  const yearOfManufacture = vehicle?.year || 'Not provided';
   const recordedMileage = formatRecordedMileage(vehicle?.mileage);
-
-  const ledgerOwnerDisplay = localTransferredOwner || 'Alex Mitchell';
   const registeredOwnerDisplay =
-    localTransferredOwner ||
-    vehicle?.ownerName ||
-    ownerProfile.fullName ||
-    'David Silva';
+    vehicle?.ownerName || ownerProfile.fullName || 'Not provided';
 
   const matchesSearch = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    if (!query) {
-      return true;
-    }
-
+    if (!query) return true;
     const searchableFields = [
       vehicleName,
       registrationNumber,
@@ -104,15 +156,9 @@ export const TransferVehicleRecordsScreen: React.FC<
       engineNumber,
       manufacturer,
       modelVariant,
-      ledgerOwnerDisplay,
       registeredOwnerDisplay,
-      '0x9d15dc86',
-      '0x81ac2',
     ];
-
-    return searchableFields.some((field) =>
-      field.toLowerCase().includes(query)
-    );
+    return searchableFields.some((field) => field.toLowerCase().includes(query));
   }, [
     searchQuery,
     vehicleName,
@@ -121,32 +167,38 @@ export const TransferVehicleRecordsScreen: React.FC<
     engineNumber,
     manufacturer,
     modelVariant,
-    ledgerOwnerDisplay,
     registeredOwnerDisplay,
   ]);
 
   const openTransferModal = () => {
+    if (!vehicle?.id) {
+      setErrorMsg('Select a registered vehicle first to initiate an ownership transfer.');
+      return;
+    }
     setModalErrors({});
     setNewOwnerName('');
     setNewOwnerEmail('');
+    setTransferReason('');
     setShowTransferModal(true);
   };
 
   const closeTransferModal = () => {
+    if (submitting) return;
     setModalErrors({});
     setShowTransferModal(false);
   };
 
-  const handleConfirmTransfer = () => {
+  const handleConfirmTransfer = async () => {
+    if (submitting || !vehicle?.id) return;
     const trimmedName = newOwnerName.trim();
     const trimmedEmail = newOwnerEmail.trim();
     const nextErrors: TransferModalErrors = {};
 
     if (!trimmedName) {
-      nextErrors.ownerName = 'New owner name is required.';
+      nextErrors.ownerName = 'Recipient name is required.';
     }
     if (!trimmedEmail) {
-      nextErrors.ownerEmail = 'New owner email is required.';
+      nextErrors.ownerEmail = 'Recipient email is required.';
     } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
       nextErrors.ownerEmail = 'Please enter a valid email address.';
     }
@@ -157,11 +209,71 @@ export const TransferVehicleRecordsScreen: React.FC<
     }
 
     setModalErrors({});
-    setLocalTransferredOwner(trimmedName);
-    setLocalPreviewNotice(
-      'Local preview updated — backend transfer not submitted.'
-    );
-    setShowTransferModal(false);
+    setSubmitting(true);
+    setErrorMsg(null);
+    setSuccessNotice(null);
+    try {
+      const created = await transfersService.createTransfer({
+        vehicleId: vehicle.id,
+        recipientEmail: trimmedEmail,
+        recipientName: trimmedName,
+        transferReason: transferReason.trim() || undefined,
+      });
+      setOutgoingTransfers((prev) => [created, ...prev]);
+      setSuccessNotice(
+        `Transfer request sent to ${trimmedEmail}. Waiting for recipient confirmation.`
+      );
+      setShowTransferModal(false);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to submit transfer request. Please try again.'
+      );
+      setShowTransferModal(false);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleTransferAction = async (
+    transferId: string,
+    action: 'accept' | 'reject' | 'cancel'
+  ) => {
+    if (busyTransferId) return;
+    setBusyTransferId(transferId);
+    setErrorMsg(null);
+    setSuccessNotice(null);
+    try {
+      if (action === 'accept') {
+        const res = await transfersService.acceptTransfer(transferId);
+        setIncomingTransfers((prev) =>
+          prev.map((t) => (t._id === transferId ? res.transferRequest : t))
+        );
+        setSuccessNotice('Ownership transfer accepted! Your vehicles list has been updated.');
+        onTransferCompleted?.();
+      } else if (action === 'reject') {
+        const updated = await transfersService.rejectTransfer(transferId);
+        setIncomingTransfers((prev) =>
+          prev.map((t) => (t._id === transferId ? updated : t))
+        );
+        setSuccessNotice('Incoming transfer request declined.');
+      } else {
+        const updated = await transfersService.cancelTransfer(transferId);
+        setOutgoingTransfers((prev) =>
+          prev.map((t) => (t._id === transferId ? updated : t))
+        );
+        setSuccessNotice('Outgoing transfer request cancelled.');
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to update transfer request.'
+      );
+    } finally {
+      setBusyTransferId(null);
+    }
   };
 
   const specificationRows = [
@@ -216,6 +328,13 @@ export const TransferVehicleRecordsScreen: React.FC<
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => loadTransferData(true)}
+            tintColor="#0056A2"
+          />
+        }
       >
         {/* 2. TOP BACK + SECURITY PILL + TITLE */}
         <View style={styles.pageHeaderSection}>
@@ -266,15 +385,148 @@ export const TransferVehicleRecordsScreen: React.FC<
           ) : null}
         </View>
 
-        {/* Local Preview Notice (only after valid local preview transfer) */}
-        {localPreviewNotice ? (
+        {/* Notices */}
+        {successNotice ? (
           <View style={styles.previewNoticeBanner}>
-            <Ionicons name="information-circle-outline" size={17} color="#0056A2" />
-            <Text style={styles.previewNoticeText}>{localPreviewNotice}</Text>
+            <Ionicons name="checkmark-circle-outline" size={17} color="#15803d" />
+            <Text style={styles.previewNoticeText}>{successNotice}</Text>
           </View>
         ) : null}
 
-        {!matchesSearch ? (
+        {errorMsg ? (
+          <View
+            style={[
+              styles.previewNoticeBanner,
+              { backgroundColor: '#fef2f2', borderColor: '#fecaca' },
+            ]}
+          >
+            <Ionicons name="alert-circle-outline" size={17} color="#dc2626" />
+            <Text style={[styles.previewNoticeText, { color: '#b91c1c' }]}>
+              {errorMsg}
+            </Text>
+          </View>
+        ) : null}
+
+        {loading ? (
+          <View style={[styles.card, { alignItems: 'center', paddingVertical: 20, gap: 8 }]}>
+            <ActivityIndicator size="small" color="#0056A2" />
+            <Text style={{ fontSize: 13, color: '#64748b' }}>
+              Loading ownership transfer requests...
+            </Text>
+          </View>
+        ) : null}
+
+        {/* INCOMING TRANSFER REQUESTS */}
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>
+            Incoming Transfer Requests ({incomingTransfers.length})
+          </Text>
+          <View style={styles.divider} />
+          {incomingTransfers.length === 0 ? (
+            <Text style={{ fontSize: 13, color: '#64748b', paddingVertical: 6 }}>
+              No incoming vehicle ownership transfers.
+            </Text>
+          ) : (
+            incomingTransfers.map((tr) => {
+              const isPending = tr.status === 'pending';
+              const isBusy = busyTransferId === tr._id;
+              return (
+                <View key={tr._id} style={{ paddingVertical: 8, gap: 6 }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <Text style={{ fontSize: 14, fontWeight: '700', color: '#0f172a' }}>
+                      {formatVehicleRefLabel(tr.vehicleId)}
+                    </Text>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#0056A2' }}>
+                      {tr.status.toUpperCase()}
+                    </Text>
+                  </View>
+                  <Text style={{ fontSize: 12.5, color: '#64748b' }}>
+                    Requested {formatShortDate(tr.requestedAt)}
+                    {tr.transferReason ? ` · ${tr.transferReason}` : ''}
+                  </Text>
+                  {isPending ? (
+                    <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+                      <TouchableOpacity
+                        style={[styles.editDetailsButton, { borderColor: '#fecaca' }]}
+                        onPress={() => handleTransferAction(tr._id, 'reject')}
+                        disabled={isBusy}
+                      >
+                        <Text style={[styles.editDetailsButtonText, { color: '#dc2626' }]}>
+                          Reject
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.transferPassportButton}
+                        onPress={() => handleTransferAction(tr._id, 'accept')}
+                        disabled={isBusy}
+                      >
+                        <Text style={styles.transferPassportButtonText}>
+                          {isBusy ? 'Updating...' : 'Accept Transfer'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : null}
+                </View>
+              );
+            })
+          )}
+        </View>
+
+        {/* OUTGOING TRANSFER REQUESTS */}
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>
+            Outgoing Transfer Requests ({outgoingTransfers.length})
+          </Text>
+          <View style={styles.divider} />
+          {outgoingTransfers.length === 0 ? (
+            <Text style={{ fontSize: 13, color: '#64748b', paddingVertical: 6 }}>
+              No outgoing transfer requests yet.
+            </Text>
+          ) : (
+            outgoingTransfers.map((tr) => {
+              const isPending = tr.status === 'pending';
+              const isBusy = busyTransferId === tr._id;
+              return (
+                <View key={tr._id} style={{ paddingVertical: 8, gap: 6 }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <Text style={{ fontSize: 14, fontWeight: '700', color: '#0f172a' }}>
+                      {formatVehicleRefLabel(tr.vehicleId)}
+                    </Text>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#0056A2' }}>
+                      {tr.status.toUpperCase()}
+                    </Text>
+                  </View>
+                  <Text style={{ fontSize: 12.5, color: '#64748b' }}>
+                    To: {tr.recipientName ? `${tr.recipientName} (${tr.recipientEmail})` : tr.recipientEmail} · {formatShortDate(tr.requestedAt)}
+                  </Text>
+                  {isPending ? (
+                    <TouchableOpacity
+                      style={[styles.editDetailsButton, { alignSelf: 'flex-start', borderColor: '#fecaca' }]}
+                      onPress={() => handleTransferAction(tr._id, 'cancel')}
+                      disabled={isBusy}
+                    >
+                      <Text style={[styles.editDetailsButtonText, { color: '#dc2626' }]}>
+                        {isBusy ? 'Cancelling...' : 'Cancel Request'}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+              );
+            })
+          )}
+        </View>
+
+        {!vehicle ? (
+          <View style={styles.emptyCard}>
+            <View style={styles.emptyIconCircle}>
+              <Ionicons name="car-outline" size={26} color="#0056A2" />
+            </View>
+            <Text style={styles.emptyTitle}>No vehicle selected for transfer.</Text>
+            <Text style={styles.emptySubtitle}>
+              Open a registered vehicle from My Vehicles to initiate an ownership transfer.
+            </Text>
+          </View>
+        ) : !matchesSearch ? (
           <View style={styles.emptyCard}>
             <View style={styles.emptyIconCircle}>
               <Ionicons name="search-outline" size={26} color="#0056A2" />
@@ -302,12 +554,16 @@ export const TransferVehicleRecordsScreen: React.FC<
 
                 <View style={styles.vehicleSummaryTextCol}>
                   <Text style={styles.vehicleName}>{vehicleName}</Text>
-                  <Text style={styles.immutableLabel}>Global Immutable Record:</Text>
-                  <Text style={styles.immutableHash}>0x9d15dc86 ... bf489</Text>
+                  <Text style={styles.immutableLabel}>Registration Plate:</Text>
+                  <Text style={styles.immutableHash}>{registrationNumber}</Text>
 
                   <View style={styles.aiTrustBadge}>
                     <Ionicons name="sparkles-outline" size={11} color="#15803d" />
-                    <Text style={styles.aiTrustBadgeText}>AI Trust Score: 98%</Text>
+                    <Text style={styles.aiTrustBadgeText}>
+                      {health
+                        ? `Trust Score: ${health.trustScore} / ${health.maxScore}`
+                        : 'Digital Passport Active'}
+                    </Text>
                   </View>
                 </View>
               </View>
@@ -317,7 +573,7 @@ export const TransferVehicleRecordsScreen: React.FC<
               <View style={styles.summaryActionsRow}>
                 <TouchableOpacity
                   style={styles.editDetailsButton}
-                  onPress={() => onEditDetailsPress?.()}
+                  onPress={() => onEditDetailsPress?.(vehicle)}
                   activeOpacity={0.8}
                 >
                   <Ionicons name="create-outline" size={15} color="#0056A2" />
@@ -337,38 +593,40 @@ export const TransferVehicleRecordsScreen: React.FC<
               </View>
             </View>
 
-            {/* 5. OWNERSHIP & CRYPTOGRAPHIC INTEGRITY LEDGER */}
+            {/* 5. OWNERSHIP SUMMARY */}
             <View style={styles.card}>
               <View style={styles.cardTitleRow}>
                 <Ionicons name="lock-closed-outline" size={17} color="#0056A2" />
                 <Text style={styles.cardTitle}>
-                  Ownership &amp; Cryptographic Integrity Ledger
+                  Current Registered Ownership
                 </Text>
               </View>
 
               <View style={styles.divider} />
 
               <View style={styles.ledgerSection}>
-                <Text style={styles.sectionSmallLabel}>Current Verified Owner</Text>
-                <Text style={styles.ownerDisplayName}>{ledgerOwnerDisplay}</Text>
+                <Text style={styles.sectionSmallLabel}>Current Registered Owner</Text>
+                <Text style={styles.ownerDisplayName}>{registeredOwnerDisplay}</Text>
                 <View style={styles.hashRow}>
-                  <Text style={styles.hashLabel}>Owner Hash: </Text>
-                  <Text style={styles.hashValue}>0x81ac2 ... b652</Text>
+                  <Text style={styles.hashLabel}>VIN: </Text>
+                  <Text style={styles.hashValue}>{vinNumber}</Text>
                 </View>
               </View>
 
               <View style={styles.divider} />
 
               <View style={styles.ledgerSectionLast}>
-                <Text style={styles.sectionSmallLabel}>
-                  Trust Verification Status
-                </Text>
+                <Text style={styles.sectionSmallLabel}>Passport Status</Text>
                 <View style={styles.compliantBadge}>
                   <Ionicons name="shield-checkmark" size={13} color="#15803d" />
-                  <Text style={styles.compliantBadgeText}>FULLY COMPLIANT</Text>
+                  <Text style={styles.compliantBadgeText}>
+                    {(vehicle.backendStatus || 'active').toUpperCase()}
+                  </Text>
                 </View>
                 <Text style={styles.compliantHelper}>
-                  Audit status verified 100% complete
+                  {health
+                    ? `${health.passportConfidence}% passport confidence · ${health.ratingCategory}`
+                    : 'Ready for verified ownership transfer'}
                 </Text>
               </View>
             </View>
@@ -405,42 +663,6 @@ export const TransferVehicleRecordsScreen: React.FC<
                 </View>
               ))}
             </View>
-
-            {/* 7. PASSPORT TRUST SCORE CARD */}
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>Passport Trust Score</Text>
-
-              <View style={styles.trustScoreCenter}>
-                <View style={styles.trustRingOuter}>
-                  <View style={styles.trustRingInner}>
-                    <Text style={styles.trustRingPercent}>100%</Text>
-                  </View>
-                </View>
-
-                <Text style={styles.trustSupportingText}>
-                  Data sources verified on decentralised cluster ledger. No discrepancy found.
-                </Text>
-              </View>
-            </View>
-
-            {/* 8. ODOMETER AUTHENTICITY CARD */}
-            <View style={styles.card}>
-              <View style={styles.cardTitleRow}>
-                <Ionicons name="speedometer-outline" size={18} color="#0056A2" />
-                <Text style={styles.cardTitle}>Odometer Authenticity</Text>
-              </View>
-
-              <Text style={styles.odometerDescription}>
-                Telemetry cross-analysis confirms odometer sequence consistency against 12 historical check-ins.
-              </Text>
-
-              <View style={styles.mileageRatingBadge}>
-                <Ionicons name="checkmark-circle" size={14} color="#15803d" />
-                <Text style={styles.mileageRatingBadgeText}>
-                  MILEAGE RATING: PERFECT (A+)
-                </Text>
-              </View>
-            </View>
           </>
         )}
       </ScrollView>
@@ -465,7 +687,7 @@ export const TransferVehicleRecordsScreen: React.FC<
 
               <Text style={styles.modalTitle}>Transfer Passport</Text>
               <Text style={styles.modalSubtitle}>
-                Enter the new owner details for {vehicleName} ({registrationNumber}). Frontend preview only — no backend transfer is submitted.
+                Submit an ownership transfer request for {vehicleName} ({registrationNumber}). The recipient must accept the transfer on AutoCare 360.
               </Text>
 
               {/* New Owner Name */}
@@ -552,11 +774,16 @@ export const TransferVehicleRecordsScreen: React.FC<
                 </TouchableOpacity>
 
                 <TouchableOpacity
-                  style={styles.modalConfirmButton}
+                  style={[styles.modalConfirmButton, submitting ? { opacity: 0.65 } : null]}
                   onPress={handleConfirmTransfer}
+                  disabled={submitting}
                   activeOpacity={0.85}
                 >
-                  <Text style={styles.modalConfirmText}>Confirm transfer</Text>
+                  {submitting ? (
+                    <ActivityIndicator size="small" color="#ffffff" />
+                  ) : (
+                    <Text style={styles.modalConfirmText}>Submit transfer</Text>
+                  )}
                 </TouchableOpacity>
               </View>
             </Pressable>

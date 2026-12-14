@@ -1,21 +1,30 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
+  RefreshControl,
   StyleSheet,
   Text,
   View,
   TouchableOpacity,
   ScrollView,
   Image,
-  SafeAreaView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { sharingService } from '../services/sharing.service';
+import { ApiError } from '../types/api.types';
+import {
+  formatShortDate,
+  formatVehicleRefLabel,
+  ShareLink,
+} from '../types/domain.types';
 
 export interface SecureSharingHubScreenProps {
   onBackPress?: () => void;
   onNotificationsPress?: () => void;
   onMenuPress?: () => void;
-  onActiveLinkPress?: () => void;
-  onQrActivityPress?: () => void;
+  onActiveLinkPress?: (link: ShareLink) => void;
+  onQrActivityPress?: (link?: ShareLink) => void;
   onCreateLinkPress?: () => void;
   onCreateQrPress?: () => void;
   onManageAccessPress?: () => void;
@@ -25,28 +34,6 @@ export interface SecureSharingHubScreenProps {
   onSharingPress?: () => void;
   onHealthPress?: () => void;
 }
-
-interface RecentQrCodeItem {
-  id: string;
-  title: string;
-  meta: string;
-  tone: 'expired' | 'revoked';
-}
-
-const RECENT_QR_CODES: RecentQrCodeItem[] = [
-  {
-    id: 'qr-hist-1',
-    title: 'Insurance inspection · Expired',
-    meta: '19 Sep 2026 · 7 / 10 scans',
-    tone: 'expired',
-  },
-  {
-    id: 'qr-hist-2',
-    title: 'Vehicle verification · Revoked',
-    meta: '08 Sep 2026 · 2 / 5 scans',
-    tone: 'revoked',
-  },
-];
 
 export const SecureSharingHubScreen: React.FC<SecureSharingHubScreenProps> = ({
   onBackPress,
@@ -63,6 +50,57 @@ export const SecureSharingHubScreen: React.FC<SecureSharingHubScreenProps> = ({
   onSharingPress,
   onHealthPress,
 }) => {
+  const [shareLinks, setShareLinks] = useState<ShareLink[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+
+  const loadShareLinks = useCallback(async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
+    setErrorMsg(null);
+    try {
+      const list = await sharingService.getShareLinks();
+      setShareLinks(list);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to load your secure share links right now.'
+      );
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadShareLinks(false);
+  }, [loadShareLinks]);
+
+  const handleRevoke = async (linkId: string) => {
+    if (revokingId) return;
+    setRevokingId(linkId);
+    setErrorMsg(null);
+    try {
+      const updated = await sharingService.revokeShareLink(linkId);
+      setShareLinks((prev) =>
+        prev.map((item) => (item._id === updated._id ? updated : item))
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to revoke share link. Please try again.'
+      );
+    } finally {
+      setRevokingId(null);
+    }
+  };
+
+  const activeLinks = shareLinks.filter((l) => l.status === 'active');
+  const inactiveLinks = shareLinks.filter((l) => l.status !== 'active');
   return (
     <SafeAreaView style={styles.safeArea}>
       {/* 1. HEADER */}
@@ -102,6 +140,13 @@ export const SecureSharingHubScreen: React.FC<SecureSharingHubScreenProps> = ({
         style={styles.scrollView}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => loadShareLinks(true)}
+            tintColor="#0056A2"
+          />
+        }
       >
         {/* 2. BACK + PAGE INTRO */}
         <TouchableOpacity
@@ -122,150 +167,227 @@ export const SecureSharingHubScreen: React.FC<SecureSharingHubScreenProps> = ({
           </Text>
         </View>
 
-        {/* 3. ACTIVE SECURE LINK CARD */}
-        <TouchableOpacity
-          style={styles.card}
-          onPress={() => onActiveLinkPress?.()}
-          activeOpacity={0.82}
-          accessibilityLabel="Active secure link"
-        >
-          <View style={styles.cardHeaderSpread}>
-            <View style={styles.cardHeaderRow}>
-              <View style={styles.cardIconBox}>
-                <Ionicons name="link-outline" size={17} color="#0056A2" />
-              </View>
-              <Text style={styles.cardTitle}>Active secure link</Text>
-            </View>
-
-            <View style={styles.activeBadge}>
-              <View style={styles.activeDot} />
-              <Text style={styles.activeBadgeText}>Secure · Active</Text>
-            </View>
+        {/* 3. LOADING / ERROR / ACTIVE SHARE LINKS */}
+        {loading ? (
+          <View style={[styles.card, { alignItems: 'center', paddingVertical: 24, gap: 8 }]}>
+            <ActivityIndicator size="large" color="#0056A2" />
+            <Text style={styles.metaText}>Loading your secure share links...</Text>
           </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.linkBodyRow}>
-            <View style={styles.linkTextCol}>
-              <Text style={styles.itemTitle}>Toyota Aqua verified history</Text>
-
-              <View style={styles.linkUrlPill}>
-                <Ionicons name="lock-closed" size={12} color="#0056A2" />
-                <Text style={styles.linkUrlText}>autocare.lk/s/AC9-K7Q-26</Text>
-              </View>
-
-              <View style={styles.metaLine}>
-                <Ionicons name="person-outline" size={13} color="#64748b" />
-                <Text style={styles.metaText}>
-                  N. Fernando · Ceylinco Insurance
-                </Text>
-              </View>
-
-              <View style={styles.metaLine}>
-                <Ionicons name="time-outline" size={13} color="#64748b" />
-                <Text style={styles.metaText}>
-                  Expires 24 Sep 2026 · 6:00 PM
-                </Text>
-              </View>
-            </View>
-
-            <Ionicons
-              name="chevron-forward"
-              size={19}
-              color="#94a3b8"
-              style={styles.rowChevron}
-            />
+        ) : errorMsg ? (
+          <View style={[styles.card, { gap: 10 }]}>
+            <Text style={[styles.cardTitle, { color: '#dc2626' }]}>
+              Could not load share links
+            </Text>
+            <Text style={styles.metaText}>{errorMsg}</Text>
+            <TouchableOpacity
+              style={styles.createLinkButton}
+              onPress={() => loadShareLinks(false)}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.createLinkButtonText}>Retry</Text>
+            </TouchableOpacity>
           </View>
-        </TouchableOpacity>
-
-        {/* 4. QR ACTIVITY CARD */}
-        <TouchableOpacity
-          style={styles.card}
-          onPress={() => onQrActivityPress?.()}
-          activeOpacity={0.82}
-          accessibilityLabel="QR activity"
-        >
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="qr-code-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>QR activity</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.linkBodyRow}>
-            <View style={styles.linkTextCol}>
-              <Text style={styles.itemTitle}>Insurance inspection</Text>
-              <Text style={styles.qrSpecsText}>
-                WP ABC-1234 · 10 scans allowed · 48 hours
-              </Text>
-
-              <View style={styles.helperStrip}>
-                <Ionicons
-                  name="shield-checkmark-outline"
-                  size={14}
-                  color="#0056A2"
-                />
-                <Text style={styles.helperStripText}>
-                  Viewer name + OTP required on every visit.
-                </Text>
-              </View>
-            </View>
-
-            <Ionicons
-              name="chevron-forward"
-              size={19}
-              color="#94a3b8"
-              style={styles.rowChevron}
-            />
-          </View>
-        </TouchableOpacity>
-
-        {/* 5. RECENT QR CODES CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="time-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Recent QR codes</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          {RECENT_QR_CODES.map((item, idx) => {
-            const isExpired = item.tone === 'expired';
-            return (
-              <View key={item.id}>
-                <View style={styles.recentQrRow}>
-                  <View
-                    style={[
-                      styles.recentStatusIconBox,
-                      isExpired
-                        ? styles.recentIconExpiredBg
-                        : styles.recentIconRevokedBg,
-                    ]}
-                  >
-                    <Ionicons
-                      name={isExpired ? 'time-outline' : 'close-circle-outline'}
-                      size={17}
-                      color={isExpired ? '#b45309' : '#dc2626'}
-                    />
+        ) : (
+          <>
+            <View style={styles.card}>
+              <View style={styles.cardHeaderSpread}>
+                <View style={styles.cardHeaderRow}>
+                  <View style={styles.cardIconBox}>
+                    <Ionicons name="link-outline" size={17} color="#0056A2" />
                   </View>
+                  <Text style={styles.cardTitle}>
+                    Active share links ({activeLinks.length})
+                  </Text>
+                </View>
 
-                  <View style={styles.recentQrTextCol}>
-                    <Text style={styles.recentQrTitle}>{item.title}</Text>
-                    <Text style={styles.recentQrMeta}>{item.meta}</Text>
+                {activeLinks.length > 0 ? (
+                  <View style={styles.activeBadge}>
+                    <View style={styles.activeDot} />
+                    <Text style={styles.activeBadgeText}>Active</Text>
+                  </View>
+                ) : null}
+              </View>
+
+              <View style={styles.divider} />
+
+              {activeLinks.length === 0 ? (
+                <Text style={[styles.metaText, { paddingVertical: 8 }]}>
+                  No active share links yet. Tap &quot;Create link&quot; below to share verified vehicle history securely.
+                </Text>
+              ) : (
+                activeLinks.map((link, idx) => (
+                  <View key={link._id}>
+                    <TouchableOpacity
+                      style={styles.linkBodyRow}
+                      onPress={() => onActiveLinkPress?.(link)}
+                      activeOpacity={0.8}
+                    >
+                      <View style={styles.linkTextCol}>
+                        <Text style={styles.itemTitle}>
+                          {link.purpose || formatVehicleRefLabel(link.vehicleId)}
+                        </Text>
+
+                        <View style={styles.metaLine}>
+                          <Ionicons name="car-outline" size={13} color="#64748b" />
+                          <Text style={styles.metaText}>
+                            {formatVehicleRefLabel(link.vehicleId)} · {link.permissionLevel} access
+                          </Text>
+                        </View>
+
+                        <View style={styles.metaLine}>
+                          <Ionicons name="person-outline" size={13} color="#64748b" />
+                          <Text style={styles.metaText}>
+                            {link.recipientName || link.recipientEmail || 'Unrestricted recipient'}
+                          </Text>
+                        </View>
+
+                        <View style={styles.metaLine}>
+                          <Ionicons name="time-outline" size={13} color="#64748b" />
+                          <Text style={styles.metaText}>
+                            Expires {formatShortDate(link.expiresAt)} · {link.viewCount}
+                            {link.maxViews ? ` / ${link.maxViews}` : ''} views
+                          </Text>
+                        </View>
+
+                        <TouchableOpacity
+                          style={{
+                            marginTop: 6,
+                            alignSelf: 'flex-start',
+                            paddingHorizontal: 10,
+                            paddingVertical: 4,
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderColor: '#fecaca',
+                            backgroundColor: '#fef2f2',
+                          }}
+                          onPress={() => handleRevoke(link._id)}
+                          disabled={revokingId === link._id}
+                        >
+                          <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#dc2626' }}>
+                            {revokingId === link._id ? 'Revoking...' : 'Revoke link'}
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      <Ionicons
+                        name="chevron-forward"
+                        size={19}
+                        color="#94a3b8"
+                        style={styles.rowChevron}
+                      />
+                    </TouchableOpacity>
+                    {idx < activeLinks.length - 1 ? (
+                      <View style={styles.rowDivider} />
+                    ) : null}
+                  </View>
+                ))
+              )}
+            </View>
+
+            {/* 4. QR SHARING STATUS CARD */}
+            <TouchableOpacity
+              style={styles.card}
+              onPress={() => onQrActivityPress?.(activeLinks[0])}
+              activeOpacity={0.82}
+              accessibilityLabel="QR activity"
+            >
+              <View style={styles.cardHeaderRow}>
+                <View style={styles.cardIconBox}>
+                  <Ionicons name="qr-code-outline" size={17} color="#0056A2" />
+                </View>
+                <Text style={styles.cardTitle}>QR sharing</Text>
+              </View>
+
+              <View style={styles.divider} />
+
+              <View style={styles.linkBodyRow}>
+                <View style={styles.linkTextCol}>
+                  <Text style={styles.itemTitle}>
+                    {activeLinks.length > 0
+                      ? `${activeLinks.length} active share token(s)`
+                      : 'Create time-limited share token'}
+                  </Text>
+                  <View style={styles.helperStrip}>
+                    <Ionicons
+                      name="information-circle-outline"
+                      size={14}
+                      color="#0056A2"
+                    />
+                    <Text style={styles.helperStripText}>
+                      Share tokens are created on the backend; scannable QR image rendering is pending Phase F.
+                    </Text>
                   </View>
                 </View>
 
-                {idx < RECENT_QR_CODES.length - 1 ? (
-                  <View style={styles.rowDivider} />
-                ) : null}
+                <Ionicons
+                  name="chevron-forward"
+                  size={19}
+                  color="#94a3b8"
+                  style={styles.rowChevron}
+                />
               </View>
-            );
-          })}
-        </View>
+            </TouchableOpacity>
+
+            {/* 5. EXPIRED & REVOKED SHARE HISTORY */}
+            <View style={styles.card}>
+              <View style={styles.cardHeaderRow}>
+                <View style={styles.cardIconBox}>
+                  <Ionicons name="time-outline" size={17} color="#0056A2" />
+                </View>
+                <Text style={styles.cardTitle}>
+                  Revoked &amp; expired links ({inactiveLinks.length})
+                </Text>
+              </View>
+
+              <View style={styles.divider} />
+
+              {inactiveLinks.length === 0 ? (
+                <Text style={[styles.metaText, { paddingVertical: 6 }]}>
+                  No expired or revoked share links yet.
+                </Text>
+              ) : (
+                inactiveLinks.map((item, idx) => {
+                  const isExpired = item.status === 'expired';
+                  return (
+                    <View key={item._id}>
+                      <View style={styles.recentQrRow}>
+                        <View
+                          style={[
+                            styles.recentStatusIconBox,
+                            isExpired
+                              ? styles.recentIconExpiredBg
+                              : styles.recentIconRevokedBg,
+                          ]}
+                        >
+                          <Ionicons
+                            name={isExpired ? 'time-outline' : 'close-circle-outline'}
+                            size={17}
+                            color={isExpired ? '#b45309' : '#dc2626'}
+                          />
+                        </View>
+
+                        <View style={styles.recentQrTextCol}>
+                          <Text style={styles.recentQrTitle}>
+                            {item.purpose || formatVehicleRefLabel(item.vehicleId)} ·{' '}
+                            {isExpired ? 'Expired' : 'Revoked'}
+                          </Text>
+                          <Text style={styles.recentQrMeta}>
+                            {formatShortDate(item.revokedAt || item.expiresAt)} · {item.viewCount}
+                            {item.maxViews ? ` / ${item.maxViews}` : ''} views
+                          </Text>
+                        </View>
+                      </View>
+
+                      {idx < inactiveLinks.length - 1 ? (
+                        <View style={styles.rowDivider} />
+                      ) : null}
+                    </View>
+                  );
+                })
+              )}
+            </View>
+          </>
+        )}
 
         {/* 5B. ACCESS PERMISSIONS ENTRY CARD */}
         <TouchableOpacity

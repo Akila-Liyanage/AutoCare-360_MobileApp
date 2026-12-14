@@ -1,14 +1,19 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
+  RefreshControl,
   StyleSheet,
   Text,
   View,
   TouchableOpacity,
   ScrollView,
   Image,
-  SafeAreaView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { vehiclesService } from '../services/vehicles.service';
+import { ApiError } from '../types/api.types';
+import { vehicleToVehicleItem } from '../types/domain.types';
 
 export type VehicleItem = {
   id: string;
@@ -29,31 +34,16 @@ export type VehicleItem = {
   ownerName?: string;
   ownerPhone?: string;
   ownerEmail?: string;
+  backendStatus?: 'active' | 'inactive' | 'transferred';
+  registrationJurisdiction?: string;
+  lastServiceDate?: string;
+  nextServiceMileage?: number;
+  createdAt?: string;
 };
-
-export const MOCK_VEHICLES: VehicleItem[] = [
-  {
-    id: 'veh-1',
-    name: 'Toyota Corolla',
-    registration: 'CAB-4582',
-    year: '2022',
-    fuel: 'Petrol',
-    status: 'VERIFIED',
-    passportStatus: 'ACTIVE',
-  },
-  {
-    id: 'veh-2',
-    name: 'Honda Vezel',
-    registration: 'CAA-9821',
-    year: '2021',
-    fuel: 'Hybrid',
-    status: 'VERIFIED',
-    passportStatus: 'ACTIVE',
-  },
-];
 
 export type VehiclesScreenProps = {
   vehicles?: VehicleItem[];
+  onVehiclesLoaded?: (vehicles: VehicleItem[]) => void;
   onHomePress: () => void;
   onRecordsPress?: () => void;
   onProfilePress: () => void;
@@ -65,7 +55,8 @@ export type VehiclesScreenProps = {
 };
 
 export const VehiclesScreen: React.FC<VehiclesScreenProps> = ({
-  vehicles = MOCK_VEHICLES,
+  vehicles: initialVehicles,
+  onVehiclesLoaded,
   onHomePress,
   onRecordsPress,
   onProfilePress,
@@ -75,11 +66,49 @@ export const VehiclesScreen: React.FC<VehiclesScreenProps> = ({
   onNotificationsPress,
   onMenuPress,
 }) => {
+  const [vehicles, setVehicles] = useState<VehicleItem[]>(initialVehicles ?? []);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const loadVehicles = useCallback(
+    async (isRefresh = false) => {
+      if (isRefresh) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+      setErrorMsg(null);
+      try {
+        const list = await vehiclesService.getVehicles();
+        const mapped = list.map(vehicleToVehicleItem);
+        setVehicles(mapped);
+        onVehiclesLoaded?.(mapped);
+      } catch (err) {
+        setErrorMsg(
+          err instanceof ApiError
+            ? err.message
+            : 'Unable to load your vehicles right now.'
+        );
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [onVehiclesLoaded]
+  );
+
+  useEffect(() => {
+    loadVehicles(false);
+  }, [loadVehicles]);
+
   const registeredCount = vehicles.length;
   const verifiedPassportsCount = vehicles.filter(
-    (item) => item.passportStatus === 'ACTIVE'
+    (item) => item.backendStatus !== 'inactive'
   ).length;
-  const activeAlertsCount = 0;
+  const activeAlertsCount = vehicles.filter(
+    (item) => item.backendStatus === 'inactive'
+  ).length;
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -120,6 +149,13 @@ export const VehiclesScreen: React.FC<VehiclesScreenProps> = ({
         style={styles.scrollView}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => loadVehicles(true)}
+            tintColor="#0056A2"
+          />
+        }
       >
         {/* 2. PAGE INTRO + ADD VEHICLE CTA */}
         <View style={styles.pageHeaderSection}>
@@ -165,8 +201,29 @@ export const VehiclesScreen: React.FC<VehiclesScreenProps> = ({
           </View>
         </View>
 
-        {/* 4. VEHICLE CARDS OR EMPTY STATE */}
-        {vehicles.length === 0 ? (
+        {/* 4. LOADING / ERROR / VEHICLE CARDS / EMPTY STATE */}
+        {loading ? (
+          <View style={styles.emptyCard}>
+            <ActivityIndicator size="large" color="#0056A2" />
+            <Text style={styles.emptySubtitle}>Loading your vehicles...</Text>
+          </View>
+        ) : errorMsg ? (
+          <View style={styles.emptyCard}>
+            <View style={styles.emptyIconCircle}>
+              <Ionicons name="alert-circle-outline" size={30} color="#dc2626" />
+            </View>
+            <Text style={styles.emptyTitle}>Could not load vehicles</Text>
+            <Text style={styles.emptySubtitle}>{errorMsg}</Text>
+            <TouchableOpacity
+              style={styles.emptyAddButton}
+              onPress={() => loadVehicles(false)}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="refresh" size={16} color="#ffffff" />
+              <Text style={styles.emptyAddButtonText}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : vehicles.length === 0 ? (
           <View style={styles.emptyCard}>
             <View style={styles.emptyIconCircle}>
               <Ionicons name="car-outline" size={32} color="#0056A2" />

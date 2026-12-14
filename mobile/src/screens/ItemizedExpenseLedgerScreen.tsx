@@ -1,5 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
+  RefreshControl,
   StyleSheet,
   Text,
   View,
@@ -8,113 +10,27 @@ import {
   Pressable,
   ScrollView,
   Image,
-  SafeAreaView,
   Platform,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-
-type ExpenseCategory =
-  | 'Repairs & parts'
-  | 'Diagnostics'
-  | 'Maintenance'
-  | 'Tyres & safety'
-  | 'Subscriptions';
-
-type ExpenseFilter = 'All' | ExpenseCategory;
-
-type ExpenseLedgerItem = {
-  id: string;
-  title: string;
-  category: ExpenseCategory;
-  vendor: string;
-  invoiceNumber: string;
-  date: string;
-  amount: string;
-  status: 'PAID';
-};
-
-const FILTER_OPTIONS: ExpenseFilter[] = [
-  'All',
-  'Repairs & parts',
-  'Diagnostics',
-  'Maintenance',
-  'Tyres & safety',
-  'Subscriptions',
-];
-
-const STATIC_EXPENSES: ExpenseLedgerItem[] = [
-  {
-    id: 'exp-1',
-    title: 'Brake Calibration & Pads',
-    category: 'Repairs & parts',
-    vendor: 'Apex Tech Service Center',
-    invoiceNumber: 'INV-2026-0818',
-    date: '18 Aug 2026',
-    amount: 'LKR 45,000',
-    status: 'PAID',
-  },
-  {
-    id: 'exp-2',
-    title: 'Front Motor Coolant Flush',
-    category: 'Repairs & parts',
-    vendor: 'Perera Auto Works',
-    invoiceNumber: 'INV-2026-0705',
-    date: '05 Jul 2026',
-    amount: 'LKR 32,000',
-    status: 'PAID',
-  },
-  {
-    id: 'exp-3',
-    title: 'Annual Safety & Electronics Diagnostics',
-    category: 'Diagnostics',
-    vendor: 'Apex Tech Service Center',
-    invoiceNumber: 'INV-2026-0614',
-    date: '14 Jun 2026',
-    amount: 'LKR 28,500',
-    status: 'PAID',
-  },
-  {
-    id: 'exp-4',
-    title: 'Cabin Filter & AC Service',
-    category: 'Maintenance',
-    vendor: 'Apex Tech Service Center',
-    invoiceNumber: 'INV-2026-0412',
-    date: '12 Apr 2026',
-    amount: 'LKR 12,000',
-    status: 'PAID',
-  },
-  {
-    id: 'exp-5',
-    title: 'Tyre Safety Check & Rotation',
-    category: 'Tyres & safety',
-    vendor: 'Perera Auto Works',
-    invoiceNumber: 'INV-2026-0204',
-    date: '04 Feb 2026',
-    amount: 'LKR 8,500',
-    status: 'PAID',
-  },
-  {
-    id: 'exp-6',
-    title: 'Connected Services Subscription',
-    category: 'Subscriptions',
-    vendor: 'AutoCare Connected Services',
-    invoiceNumber: 'SUB-2026-09',
-    date: '30 Sep 2026',
-    amount: 'LKR 3,000',
-    status: 'PAID',
-  },
-];
-
-const CATEGORY_TOTALS: Array<{ category: ExpenseCategory; amount: string }> = [
-  { category: 'Repairs & parts', amount: 'LKR 120,000' },
-  { category: 'Diagnostics', amount: 'LKR 28,500' },
-  { category: 'Maintenance', amount: 'LKR 12,000' },
-  { category: 'Tyres & safety', amount: 'LKR 8,500' },
-  { category: 'Subscriptions', amount: 'LKR 3,000' },
-];
+import {
+  DocumentPreviewData,
+  DocumentPreviewModal,
+} from '../components/DocumentPreviewModal';
+import { expensesService } from '../services/expenses.service';
+import { ApiError } from '../types/api.types';
+import {
+  Expense,
+  formatLkr,
+  formatShortDate,
+  formatVehicleRefLabel,
+} from '../types/domain.types';
 
 export type ItemizedExpenseLedgerScreenProps = {
+  vehicleId?: string;
   onBack: () => void;
+  onAddExpensePress?: () => void;
   onHomePress: () => void;
   onVehiclesPress: () => void;
   onRecordsPress: () => void;
@@ -128,7 +44,9 @@ export type ItemizedExpenseLedgerScreenProps = {
 export const ItemizedExpenseLedgerScreen: React.FC<
   ItemizedExpenseLedgerScreenProps
 > = ({
+  vehicleId,
   onBack,
+  onAddExpensePress,
   onHomePress,
   onVehiclesPress,
   onRecordsPress,
@@ -138,31 +56,131 @@ export const ItemizedExpenseLedgerScreen: React.FC<
   onDownloadStatementPress,
   onMenuPress,
 }) => {
+  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [selectedFilter, setSelectedFilter] = useState<ExpenseFilter>('All');
+  const [selectedFilter, setSelectedFilter] = useState<string>('All');
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [previewDocument, setPreviewDocument] =
+    useState<DocumentPreviewData | null>(null);
+
+  const loadExpenses = useCallback(
+    async (isRefresh = false) => {
+      if (isRefresh) setRefreshing(true);
+      else setLoading(true);
+      setErrorMsg(null);
+      try {
+        const list = vehicleId
+          ? await expensesService.getVehicleExpenses(vehicleId)
+          : await expensesService.getExpenses();
+        setExpenses(list);
+      } catch (err) {
+        setErrorMsg(
+          err instanceof ApiError
+            ? err.message
+            : 'Unable to load expense ledger right now.'
+        );
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [vehicleId]
+  );
+
+  useEffect(() => {
+    loadExpenses(false);
+  }, [loadExpenses]);
+
+  const filterOptions = useMemo(() => {
+    const categories = Array.from(
+      new Set(expenses.map((e) => e.category).filter(Boolean))
+    );
+    return ['All', ...categories];
+  }, [expenses]);
+
+  const handleOpenInvoicePreview = (expense: Expense) => {
+    setPreviewDocument({
+      title: expense.title,
+      fileName: expense.receiptUrl || `expense-${expense._id.slice(-6)}`,
+      documentType:
+        expense.source === 'service_record' ? 'Service Expense' : 'Manual Expense Receipt',
+      date: formatShortDate(expense.expenseDate),
+      subtitle: `${formatLkr(expense.amount)} · ${formatVehicleRefLabel(expense.vehicleId)}`,
+      sourceLabel: `${expense.vendor || 'Owner entry'} · ${expense.category}`,
+      statusLabel: expense.paymentMethod || 'RECORDED',
+      isBackendMetadata: true,
+    });
+  };
+
+  const handleDeleteExpense = async (expenseId: string) => {
+    if (deletingId) return;
+    setDeletingId(expenseId);
+    setErrorMsg(null);
+    try {
+      await expensesService.deleteExpense(expenseId);
+      setExpenses((prev) => prev.filter((item) => item._id !== expenseId));
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to delete expense right now.'
+      );
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handleExportCsv = () => {
+    setExportNotice(
+      'CSV file export is deferred to native file-sharing support and is not available yet.'
+    );
+    onExportCsvPress?.();
+  };
+
+  const handleDownloadStatement = () => {
+    setExportNotice(
+      'PDF statement download is deferred to native file viewer/export integration.'
+    );
+    onDownloadStatementPress?.();
+  };
 
   const filteredExpenses = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
 
-    return STATIC_EXPENSES.filter((item) => {
+    return expenses.filter((item) => {
       const matchesFilter =
         selectedFilter === 'All' || item.category === selectedFilter;
-      if (!matchesFilter) {
-        return false;
-      }
-
-      if (!query) {
-        return true;
-      }
+      if (!matchesFilter) return false;
+      if (!query) return true;
 
       return (
         item.title.toLowerCase().includes(query) ||
         item.category.toLowerCase().includes(query) ||
-        item.vendor.toLowerCase().includes(query) ||
-        item.invoiceNumber.toLowerCase().includes(query)
+        (item.vendor || '').toLowerCase().includes(query) ||
+        (item.description || '').toLowerCase().includes(query)
       );
     });
-  }, [searchQuery, selectedFilter]);
+  }, [expenses, searchQuery, selectedFilter]);
+
+  const totalSpend = useMemo(
+    () => expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
+    [expenses]
+  );
+
+  const categoryTotals = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const exp of expenses) {
+      map[exp.category] = (map[exp.category] || 0) + (Number(exp.amount) || 0);
+    }
+    return Object.entries(map).map(([category, amount]) => ({
+      category,
+      amount: formatLkr(amount),
+    }));
+  }, [expenses]);
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -204,6 +222,13 @@ export const ItemizedExpenseLedgerScreen: React.FC<
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => loadExpenses(true)}
+            tintColor="#0056A2"
+          />
+        }
       >
         {/* 2. PAGE TOP */}
         <View style={styles.pageHeaderSection}>
@@ -228,15 +253,23 @@ export const ItemizedExpenseLedgerScreen: React.FC<
         <View style={styles.summaryHeaderCard}>
           <View style={styles.summaryTopRow}>
             <View>
-              <Text style={styles.summaryLabel}>Total spend</Text>
-              <Text style={styles.summaryAmount}>LKR 172,000</Text>
-              <Text style={styles.summarySubtext}>01 Jan–30 Sep 2026</Text>
+              <Text style={styles.summaryLabel}>Total recorded spend</Text>
+              <Text style={styles.summaryAmount}>{formatLkr(totalSpend)}</Text>
+              <Text style={styles.summarySubtext}>
+                {expenses.length} recorded entr{expenses.length === 1 ? 'y' : 'ies'}
+              </Text>
             </View>
 
-            <View style={styles.allPaidChip}>
-              <Ionicons name="checkmark-circle" size={12} color="#15803d" />
-              <Text style={styles.allPaidChipText}>All invoices paid</Text>
-            </View>
+            {onAddExpensePress ? (
+              <TouchableOpacity
+                style={styles.allPaidChip}
+                onPress={onAddExpensePress}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="add-circle" size={13} color="#15803d" />
+                <Text style={styles.allPaidChipText}>Add expense</Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
 
           <View style={styles.divider} />
@@ -244,7 +277,7 @@ export const ItemizedExpenseLedgerScreen: React.FC<
           <View style={styles.exportRow}>
             <TouchableOpacity
               style={styles.placeholderActionBtn}
-              onPress={() => onExportCsvPress?.()}
+              onPress={handleExportCsv}
               activeOpacity={0.8}
             >
               <Ionicons name="download-outline" size={14} color="#475569" />
@@ -253,7 +286,7 @@ export const ItemizedExpenseLedgerScreen: React.FC<
 
             <TouchableOpacity
               style={styles.placeholderActionBtn}
-              onPress={() => onDownloadStatementPress?.()}
+              onPress={handleDownloadStatement}
               activeOpacity={0.8}
             >
               <Ionicons name="document-text-outline" size={14} color="#0056A2" />
@@ -262,6 +295,13 @@ export const ItemizedExpenseLedgerScreen: React.FC<
               </Text>
             </TouchableOpacity>
           </View>
+
+          {exportNotice ? (
+            <View style={styles.exportNoticeBanner}>
+              <Ionicons name="information-circle-outline" size={15} color="#475569" />
+              <Text style={styles.exportNoticeText}>{exportNotice}</Text>
+            </View>
+          ) : null}
         </View>
 
         {/* 4. SEARCH BAR */}
@@ -300,7 +340,7 @@ export const ItemizedExpenseLedgerScreen: React.FC<
           contentContainerStyle={styles.filtersRow}
           style={styles.filtersScroll}
         >
-          {FILTER_OPTIONS.map((option) => {
+          {filterOptions.map((option) => {
             const isActive = selectedFilter === option;
             return (
               <Pressable
@@ -321,37 +361,75 @@ export const ItemizedExpenseLedgerScreen: React.FC<
           })}
         </ScrollView>
 
-        {/* 6. ITEMIZED LEDGER LIST OR EMPTY STATE */}
-        {filteredExpenses.length === 0 ? (
+        {/* 6. LOADING / ERROR / ITEMIZED LEDGER LIST OR EMPTY STATE */}
+        {loading ? (
+          <View style={styles.emptyCard}>
+            <ActivityIndicator size="large" color="#0056A2" />
+            <Text style={styles.emptySubtitle}>Loading expenses...</Text>
+          </View>
+        ) : errorMsg ? (
+          <View style={styles.emptyCard}>
+            <View style={styles.emptyIconCircle}>
+              <Ionicons name="alert-circle-outline" size={26} color="#dc2626" />
+            </View>
+            <Text style={styles.emptyTitle}>Could not load expenses</Text>
+            <Text style={styles.emptySubtitle}>{errorMsg}</Text>
+            <TouchableOpacity
+              style={styles.resetButton}
+              onPress={() => loadExpenses(false)}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.resetButtonText}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : filteredExpenses.length === 0 ? (
           <View style={styles.emptyCard}>
             <View style={styles.emptyIconCircle}>
               <Ionicons name="receipt-outline" size={26} color="#0056A2" />
             </View>
-            <Text style={styles.emptyTitle}>No matching expenses found.</Text>
-            <Text style={styles.emptySubtitle}>
-              Try another keyword or switch back to All categories.
+            <Text style={styles.emptyTitle}>
+              {expenses.length === 0
+                ? 'No expenses logged yet.'
+                : 'No matching expenses found.'}
             </Text>
-            <TouchableOpacity
-              style={styles.resetButton}
-              onPress={() => {
-                setSearchQuery('');
-                setSelectedFilter('All');
-              }}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.resetButtonText}>Reset filters</Text>
-            </TouchableOpacity>
+            <Text style={styles.emptySubtitle}>
+              {expenses.length === 0
+                ? 'Add a manual expense or log a service record to track your vehicle spend.'
+                : 'Try another keyword or switch back to All categories.'}
+            </Text>
+            {expenses.length > 0 ? (
+              <TouchableOpacity
+                style={styles.resetButton}
+                onPress={() => {
+                  setSearchQuery('');
+                  setSelectedFilter('All');
+                }}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.resetButtonText}>Reset filters</Text>
+              </TouchableOpacity>
+            ) : onAddExpensePress ? (
+              <TouchableOpacity
+                style={styles.resetButton}
+                onPress={onAddExpensePress}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.resetButtonText}>Add expense</Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
         ) : (
           <View style={styles.expensesList}>
             {filteredExpenses.map((expense) => (
-              <View key={expense.id} style={styles.expenseCard}>
-                {/* Row Top: Title + PAID badge */}
+              <View key={expense._id} style={styles.expenseCard}>
+                {/* Row Top: Title + source badge */}
                 <View style={styles.expenseTopRow}>
                   <Text style={styles.expenseTitle}>{expense.title}</Text>
                   <View style={styles.paidBadge}>
                     <Ionicons name="checkmark-circle" size={10} color="#15803d" />
-                    <Text style={styles.paidBadgeText}>{expense.status}</Text>
+                    <Text style={styles.paidBadgeText}>
+                      {expense.source === 'service_record' ? 'SERVICE' : 'MANUAL'}
+                    </Text>
                   </View>
                 </View>
 
@@ -360,27 +438,51 @@ export const ItemizedExpenseLedgerScreen: React.FC<
                   <View style={styles.categoryPill}>
                     <Text style={styles.categoryPillText}>{expense.category}</Text>
                   </View>
-                  <Text style={styles.expenseDate}>{expense.date}</Text>
+                  <Text style={styles.expenseDate}>
+                    {formatShortDate(expense.expenseDate)}
+                  </Text>
                 </View>
 
                 <View style={styles.divider} />
 
-                {/* Vendor + Invoice + Amount */}
+                {/* Vendor + Actions + Amount */}
                 <View style={styles.expenseMetaRow}>
                   <View style={styles.vendorCol}>
-                    <Text style={styles.vendorName}>{expense.vendor}</Text>
-                    <Text style={styles.invoiceText}>{expense.invoiceNumber}</Text>
+                    <Text style={styles.vendorName}>
+                      {expense.vendor || formatVehicleRefLabel(expense.vehicleId)}
+                    </Text>
+                    <Text style={styles.invoiceText}>
+                      {expense.paymentMethod || 'Recorded expense'}
+                    </Text>
                   </View>
 
                   <View style={styles.amountCol}>
-                    <Text style={styles.expenseAmount}>{expense.amount}</Text>
-                    <TouchableOpacity
-                      style={styles.invoicePlaceholderBtn}
-                      activeOpacity={0.7}
-                    >
-                      <Ionicons name="document-outline" size={12} color="#0056A2" />
-                      <Text style={styles.invoicePlaceholderText}>Invoice</Text>
-                    </TouchableOpacity>
+                    <Text style={styles.expenseAmount}>
+                      {formatLkr(expense.amount)}
+                    </Text>
+                    <View style={{ flexDirection: 'row', gap: 6, marginTop: 4 }}>
+                      <TouchableOpacity
+                        style={styles.invoicePlaceholderBtn}
+                        onPress={() => handleOpenInvoicePreview(expense)}
+                        activeOpacity={0.7}
+                      >
+                        <Ionicons name="document-outline" size={12} color="#0056A2" />
+                        <Text style={styles.invoicePlaceholderText}>Details</Text>
+                      </TouchableOpacity>
+                      {expense.source === 'manual' ? (
+                        <TouchableOpacity
+                          style={[
+                            styles.invoicePlaceholderBtn,
+                            { borderColor: '#fecaca', backgroundColor: '#fef2f2' },
+                          ]}
+                          onPress={() => handleDeleteExpense(expense._id)}
+                          disabled={deletingId === expense._id}
+                          activeOpacity={0.7}
+                        >
+                          <Ionicons name="trash-outline" size={12} color="#dc2626" />
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
                   </View>
                 </View>
               </View>
@@ -393,7 +495,7 @@ export const ItemizedExpenseLedgerScreen: React.FC<
           <Text style={styles.totalsCardTitle}>Totals by category</Text>
           <View style={styles.divider} />
 
-          {CATEGORY_TOTALS.map((row) => (
+          {categoryTotals.map((row) => (
             <View key={row.category}>
               <View style={styles.totalRow}>
                 <Text style={styles.totalRowLabel}>{row.category}</Text>
@@ -405,7 +507,7 @@ export const ItemizedExpenseLedgerScreen: React.FC<
 
           <View style={styles.grandTotalRow}>
             <Text style={styles.grandTotalLabel}>Total</Text>
-            <Text style={styles.grandTotalValue}>LKR 172,000</Text>
+            <Text style={styles.grandTotalValue}>{formatLkr(totalSpend)}</Text>
           </View>
         </View>
       </ScrollView>
@@ -448,6 +550,12 @@ export const ItemizedExpenseLedgerScreen: React.FC<
           <Text style={styles.tabLabel}>Profile</Text>
         </TouchableOpacity>
       </View>
+
+      <DocumentPreviewModal
+        visible={previewDocument !== null}
+        document={previewDocument}
+        onClose={() => setPreviewDocument(null)}
+      />
     </SafeAreaView>
   );
 };
@@ -603,6 +711,25 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 8,
     paddingTop: 12,
+  },
+  exportNoticeBanner: {
+    marginTop: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 10,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+  },
+  exportNoticeText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#475569',
+    lineHeight: 17,
   },
   placeholderActionBtn: {
     flex: 1,

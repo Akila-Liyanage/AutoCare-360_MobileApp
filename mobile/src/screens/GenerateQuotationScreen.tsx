@@ -1,20 +1,33 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
+  Image,
+  KeyboardAvoidingView,
+  Platform,
+  RefreshControl,
+  ScrollView,
   StyleSheet,
   Text,
-  View,
   TextInput,
   TouchableOpacity,
-  ScrollView,
-  Image,
-  SafeAreaView,
+  View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { DateField } from '../components/ui';
 import {
-  GARAGE_VEHICLE_RECORDS,
+  customerVehicleToGarageRecord,
   GarageVehicleRecord,
 } from './GarageVehicleRecordsScreen';
 import { formatLkr, parseCostAmount } from './AddMaintenanceStep2Screen';
+import { garageService } from '../services/garage.service';
+import { vehiclesService } from '../services/vehicles.service';
+import { ApiError } from '../types/api.types';
+import {
+  formatShortDate,
+  formatVehicleRefLabel,
+  GarageQuotation,
+} from '../types/domain.types';
 
 export type QuotationLineItem = {
   id: string;
@@ -26,6 +39,7 @@ export type QuotationLineItem = {
 export type QuotationFormData = {
   vehicleId: string;
   vehicleLabel: string;
+  registration?: string;
   owner: string;
   contact: string;
   quotationNumber: string;
@@ -43,6 +57,7 @@ export type PreparedQuotation = QuotationFormData & {
   taxAmount: number;
   discountAmount: number;
   total: number;
+  createdQuotation?: GarageQuotation;
   preparedAt: string;
 };
 
@@ -60,67 +75,28 @@ export interface GenerateQuotationScreenProps {
   onBillingPress?: () => void;
 }
 
-type FieldErrors = Partial<
-  Record<
-    | 'vehicleLabel'
-    | 'owner'
-    | 'quotationNumber'
-    | 'date'
-    | 'validUntil'
-    | 'serviceType'
-    | 'itemsGeneral'
-    | 'tax'
-    | 'discount',
-    string
-  >
->;
-
-type LineItemErrors = Record<
-  string,
-  {
-    description?: string;
-    quantity?: string;
-    unitPrice?: string;
-  }
->;
-
-const OWNER_CONTACTS: Record<string, string> = {
-  'veh-wp-abc-1234': '077 123 4567',
-  'veh-wp-cbd-5521': '077 458 9210',
-  'veh-wp-cde-9080': '071 892 3401',
-};
-
 const SERVICE_TYPE_OPTIONS: string[] = [
   'Periodic engine service',
   'Engine Oil & Filter Swap',
   'Brake System Inspection & Service',
-  'Dual Clutch Fluid Replacement',
-  'Full Hybrid Diagnostic Scan',
+  'Transmission & Fluid Service',
+  'Full Diagnostic Scan',
+  'General Repair',
 ];
 
-const INITIAL_LINE_ITEMS: QuotationLineItem[] = [
-  {
-    id: 'quote-item-1',
-    description: 'Engine oil & filter replacement',
-    quantity: '1',
-    unitPrice: 'LKR 24,500',
-  },
-  {
-    id: 'quote-item-2',
-    description: 'Air filter replacement',
-    quantity: '1',
-    unitPrice: 'LKR 8,900',
-  },
-  {
-    id: 'quote-item-3',
-    description: 'Brake inspection & cleaning',
-    quantity: '1',
-    unitPrice: 'LKR 6,500',
-  },
-];
+const getTodayIso = (): string => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+};
 
-const DEFAULT_NOTES =
-  'Includes labour and listed replacement parts. Additional work will require owner approval.';
+const getFutureIso = (daysAhead: number): string => {
+  const d = new Date(Date.now() + daysAhead * 24 * 60 * 60 * 1000);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+};
 
 function formatVehicleLabel(vehicle: GarageVehicleRecord): string {
   return `${vehicle.registration} · ${vehicle.model}`;
@@ -128,19 +104,13 @@ function formatVehicleLabel(vehicle: GarageVehicleRecord): string {
 
 function parsePositiveQuantity(raw: string): number | null {
   const trimmed = raw.trim();
-  if (!trimmed || !/^\d+(\.\d+)?$/.test(trimmed)) {
-    return null;
-  }
+  if (!trimmed || !/^\d+(\.\d+)?$/.test(trimmed)) return null;
   const value = Number(trimmed);
-  if (!Number.isFinite(value) || value <= 0) {
-    return null;
-  }
+  if (!Number.isFinite(value) || value <= 0) return null;
   return value;
 }
 
-export const GenerateQuotationScreen: React.FC<
-  GenerateQuotationScreenProps
-> = ({
+export const GenerateQuotationScreen: React.FC<GenerateQuotationScreenProps> = ({
   selectedVehicle,
   initialDraft,
   onBackPress,
@@ -153,150 +123,171 @@ export const GenerateQuotationScreen: React.FC<
   onJobsPress,
   onBillingPress,
 }) => {
-  const defaultVehicle = selectedVehicle ?? GARAGE_VEHICLE_RECORDS[0];
-  const nextItemCounter = useRef<number>(
-    (initialDraft?.items.length ?? INITIAL_LINE_ITEMS.length) + 1
+  const nextItemCounter = useRef<number>((initialDraft?.items.length ?? 1) + 1);
+
+  const [vehicles, setVehicles] = useState<GarageVehicleRecord[]>(
+    selectedVehicle ? [selectedVehicle] : []
   );
+  const [loadingVehicles, setLoadingVehicles] = useState<boolean>(true);
+  const [lookupTerm, setLookupTerm] = useState<string>('');
+  const [lookupLoading, setLookupLoading] = useState<boolean>(false);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+
+  const [quotations, setQuotations] = useState<GarageQuotation[]>([]);
+  const [loadingQuotations, setLoadingQuotations] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [quotationsError, setQuotationsError] = useState<string | null>(null);
+  const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
 
   const [vehicleId, setVehicleId] = useState<string>(
-    initialDraft?.vehicleId ?? defaultVehicle.id
+    initialDraft?.vehicleId ?? selectedVehicle?.id ?? ''
   );
   const [vehicleLabel, setVehicleLabel] = useState<string>(
-    initialDraft?.vehicleLabel ?? formatVehicleLabel(defaultVehicle)
+    initialDraft?.vehicleLabel ??
+      (selectedVehicle ? formatVehicleLabel(selectedVehicle) : '')
+  );
+  const [registration, setRegistration] = useState<string>(
+    initialDraft?.registration ?? selectedVehicle?.registration ?? ''
   );
   const [owner, setOwner] = useState<string>(
-    initialDraft?.owner ?? defaultVehicle.owner
+    initialDraft?.owner ?? selectedVehicle?.owner ?? ''
   );
-  const [contact, setContact] = useState<string>(
-    initialDraft?.contact ?? OWNER_CONTACTS[defaultVehicle.id] ?? '077 123 4567'
-  );
-
-  const [quotationNumber, setQuotationNumber] = useState<string>(
-    initialDraft?.quotationNumber ?? 'QT-2026-091'
-  );
-  const [date, setDate] = useState<string>(initialDraft?.date ?? '23 Sep 2026');
+  const [date, setDate] = useState<string>(initialDraft?.date ?? getTodayIso());
   const [validUntil, setValidUntil] = useState<string>(
-    initialDraft?.validUntil ?? '30 Sep 2026'
+    initialDraft?.validUntil ?? getFutureIso(14)
   );
   const [serviceType, setServiceType] = useState<string>(
-    initialDraft?.serviceType ?? 'Periodic engine service'
+    initialDraft?.serviceType ?? SERVICE_TYPE_OPTIONS[0]
   );
-
   const [items, setItems] = useState<QuotationLineItem[]>(
     initialDraft?.items && initialDraft.items.length > 0
       ? initialDraft.items
-      : INITIAL_LINE_ITEMS
+      : [{ id: 'quote-item-1', description: '', quantity: '1', unitPrice: '' }]
+  );
+  const [estimatedLabour, setEstimatedLabour] = useState<string>('0');
+  const [notes, setNotes] = useState<string>(initialDraft?.notes ?? '');
+
+  const [openDropdown, setOpenDropdown] = useState<'vehicle' | 'serviceType' | null>(
+    null
+  );
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  const loadData = useCallback(
+    async (isRefresh = false) => {
+      if (isRefresh) setRefreshing(true);
+      else {
+        setLoadingVehicles(true);
+        setLoadingQuotations(true);
+      }
+      setQuotationsError(null);
+
+      const [vehRes, quoteRes] = await Promise.allSettled([
+        garageService.getCustomerVehicles(),
+        garageService.getQuotations(),
+      ]);
+
+      if (vehRes.status === 'fulfilled') {
+        const mapped = vehRes.value.vehicles.map(customerVehicleToGarageRecord);
+        setVehicles((prev) => {
+          const map = new Map<string, GarageVehicleRecord>();
+          if (selectedVehicle) map.set(selectedVehicle.id, selectedVehicle);
+          mapped.forEach((v) => map.set(v.id, v));
+          prev.forEach((v) => {
+            if (!map.has(v.id)) map.set(v.id, v);
+          });
+          return Array.from(map.values());
+        });
+      }
+
+      if (quoteRes.status === 'fulfilled') {
+        setQuotations(quoteRes.value);
+      } else {
+        const err = quoteRes.reason;
+        setQuotationsError(
+          err instanceof ApiError
+            ? err.message
+            : 'Unable to load recent quotations.'
+        );
+      }
+
+      setLoadingVehicles(false);
+      setLoadingQuotations(false);
+      setRefreshing(false);
+    },
+    [selectedVehicle]
   );
 
-  const [tax, setTax] = useState<string>(initialDraft?.tax ?? 'LKR 0');
-  const [discount, setDiscount] = useState<string>(
-    initialDraft?.discount ?? 'LKR 0'
-  );
-  const [notes, setNotes] = useState<string>(
-    initialDraft?.notes ?? DEFAULT_NOTES
-  );
-
-  const [openDropdown, setOpenDropdown] = useState<
-    'vehicle' | 'serviceType' | null
-  >(null);
-  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
-  const [itemErrors, setItemErrors] = useState<LineItemErrors>({});
-  const [draftSaved, setDraftSaved] = useState<boolean>(false);
-  const [preparedNotice, setPreparedNotice] = useState<boolean>(false);
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
 
   const totals = useMemo(() => {
-    let subtotal = 0;
-    let validItemCount = 0;
-
+    let itemsSubtotal = 0;
     items.forEach((item) => {
       const qty = parsePositiveQuantity(item.quantity);
       const unit = parseCostAmount(item.unitPrice);
       if (qty !== null && unit !== null) {
-        subtotal += qty * unit;
-        if (item.description.trim()) {
-          validItemCount += 1;
-        }
+        itemsSubtotal += qty * unit;
       }
     });
+    const labourNum = parseCostAmount(estimatedLabour) ?? 0;
+    const total = Math.max(0, itemsSubtotal + labourNum);
+    return { itemsSubtotal, labourNum, total };
+  }, [items, estimatedLabour]);
 
-    const taxParsed = parseCostAmount(tax);
-    const discountParsed = parseCostAmount(discount);
-    const taxAmount = taxParsed ?? 0;
-    const discountAmount = discountParsed ?? 0;
-    const total = Math.max(0, subtotal + taxAmount - discountAmount);
-
-    return {
-      subtotal,
-      taxParsed,
-      discountParsed,
-      taxAmount,
-      discountAmount,
-      total,
-      validItemCount,
-    };
-  }, [items, tax, discount]);
-
-  const clearFieldError = (key: keyof FieldErrors) => {
-    setFieldErrors((prev) => {
-      if (!prev[key]) return prev;
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
-  };
-
-  const clearItemFieldError = (
-    itemId: string,
-    key: 'description' | 'quantity' | 'unitPrice'
-  ) => {
-    setItemErrors((prev) => {
-      const row = prev[itemId];
-      if (!row || !row[key]) return prev;
-      const nextRow = { ...row };
-      delete nextRow[key];
-      const next = { ...prev };
-      if (Object.keys(nextRow).length === 0) {
-        delete next[itemId];
-      } else {
-        next[itemId] = nextRow;
-      }
-      return next;
-    });
-  };
-
-  const buildFormData = (): QuotationFormData => ({
+  const buildFormData = (created?: GarageQuotation): QuotationFormData => ({
     vehicleId,
     vehicleLabel: vehicleLabel.trim(),
+    registration: registration.trim(),
     owner: owner.trim(),
-    contact: contact.trim(),
-    quotationNumber: quotationNumber.trim(),
+    contact: '',
+    quotationNumber: created?.quotationNumber || initialDraft?.quotationNumber || '',
     date: date.trim(),
     validUntil: validUntil.trim(),
     serviceType: serviceType.trim(),
     items,
-    tax: tax.trim(),
-    discount: discount.trim(),
+    tax: '0',
+    discount: '0',
     notes,
   });
 
   const handleSelectVehicle = (record: GarageVehicleRecord) => {
     setVehicleId(record.id);
     setVehicleLabel(formatVehicleLabel(record));
+    setRegistration(record.registration);
     setOwner(record.owner);
-    setContact(OWNER_CONTACTS[record.id] ?? '077 123 4567');
     setOpenDropdown(null);
-    setDraftSaved(false);
-    setPreparedNotice(false);
-    clearFieldError('vehicleLabel');
-    clearFieldError('owner');
+    setFormError(null);
   };
 
-  const handleSelectServiceType = (option: string) => {
-    setServiceType(option);
-    setOpenDropdown(null);
-    setDraftSaved(false);
-    setPreparedNotice(false);
-    clearFieldError('serviceType');
+  const handleLookupVehicle = async () => {
+    const q = lookupTerm.trim();
+    if (!q || lookupLoading) return;
+    setLookupLoading(true);
+    setLookupError(null);
+    try {
+      const found = await vehiclesService.lookupVehicle(q);
+      if (!found) {
+        setLookupError('No registered vehicle matched that registration or VIN.');
+        return;
+      }
+      const mapped = customerVehicleToGarageRecord(found);
+      setVehicles((prev) =>
+        prev.some((v) => v.id === mapped.id) ? prev : [mapped, ...prev]
+      );
+      handleSelectVehicle(mapped);
+      setLookupTerm('');
+    } catch (err) {
+      setLookupError(
+        err instanceof ApiError
+          ? err.message
+          : 'No registered vehicle matched that registration or VIN.'
+      );
+    } finally {
+      setLookupLoading(false);
+    }
   };
 
   const handleUpdateItem = (
@@ -305,178 +296,155 @@ export const GenerateQuotationScreen: React.FC<
     value: string
   ) => {
     setItems((prev) =>
-      prev.map((item) =>
-        item.id === itemId ? { ...item, [field]: value } : item
-      )
+      prev.map((item) => (item.id === itemId ? { ...item, [field]: value } : item))
     );
-    setDraftSaved(false);
-    setPreparedNotice(false);
-    clearItemFieldError(itemId, field);
-    clearFieldError('itemsGeneral');
+    setFormError(null);
   };
 
   const handleAddItem = () => {
-    const newId = `quote-item-${nextItemCounter.current}`;
+    const id = `quote-item-${nextItemCounter.current}`;
     nextItemCounter.current += 1;
     setItems((prev) => [
       ...prev,
-      {
-        id: newId,
-        description: '',
-        quantity: '1',
-        unitPrice: '',
-      },
+      { id, description: '', quantity: '1', unitPrice: '' },
     ]);
-    setDraftSaved(false);
-    setPreparedNotice(false);
-    clearFieldError('itemsGeneral');
   };
 
   const handleRemoveItem = (itemId: string) => {
-    setItems((prev) => {
-      if (prev.length <= 1) return prev;
-      return prev.filter((item) => item.id !== itemId);
-    });
-    setItemErrors((prev) => {
-      if (!prev[itemId]) return prev;
-      const next = { ...prev };
-      delete next[itemId];
-      return next;
-    });
-    setDraftSaved(false);
-    setPreparedNotice(false);
+    setItems((prev) => (prev.length <= 1 ? prev : prev.filter((i) => i.id !== itemId)));
   };
 
-  const handleTaxChange = (value: string) => {
-    setTax(value);
-    setDraftSaved(false);
-    setPreparedNotice(false);
-    if (value.trim() && parseCostAmount(value) === null) {
-      setFieldErrors((prev) => ({
-        ...prev,
-        tax: 'Enter a valid non-negative tax amount (e.g. LKR 0).',
-      }));
-    } else {
-      clearFieldError('tax');
-    }
-  };
-
-  const handleDiscountChange = (value: string) => {
-    setDiscount(value);
-    setDraftSaved(false);
-    setPreparedNotice(false);
-    if (value.trim() && parseCostAmount(value) === null) {
-      setFieldErrors((prev) => ({
-        ...prev,
-        discount: 'Enter a valid non-negative discount (e.g. LKR 0).',
-      }));
-    } else {
-      clearFieldError('discount');
-    }
-  };
-
-  const validateForm = (): boolean => {
-    const nextFieldErrors: FieldErrors = {};
-    const nextItemErrors: LineItemErrors = {};
-
-    if (!vehicleLabel.trim()) {
-      nextFieldErrors.vehicleLabel = 'Please select a vehicle.';
-    }
-    if (!owner.trim()) {
-      nextFieldErrors.owner = 'Owner name is required.';
-    }
-    if (!quotationNumber.trim()) {
-      nextFieldErrors.quotationNumber = 'Quotation number is required.';
-    }
-    if (!date.trim()) {
-      nextFieldErrors.date = 'Quotation date is required.';
-    }
-    if (!validUntil.trim()) {
-      nextFieldErrors.validUntil = 'Valid-until date is required.';
-    }
-    if (!serviceType.trim()) {
-      nextFieldErrors.serviceType = 'Service type is required.';
-    }
-
-    if (items.length === 0) {
-      nextFieldErrors.itemsGeneral = 'Add at least one service line item.';
-    } else {
-      let validRows = 0;
-      items.forEach((item) => {
-        const rowErr: {
-          description?: string;
-          quantity?: string;
-          unitPrice?: string;
-        } = {};
-        if (!item.description.trim()) {
-          rowErr.description = 'Description is required.';
-        }
-        if (parsePositiveQuantity(item.quantity) === null) {
-          rowErr.quantity = 'Qty > 0';
-        }
-        if (parseCostAmount(item.unitPrice) === null) {
-          rowErr.unitPrice = 'Valid amount';
-        }
-        if (Object.keys(rowErr).length > 0) {
-          nextItemErrors[item.id] = rowErr;
-        } else {
-          validRows += 1;
-        }
-      });
-
-      if (validRows === 0) {
-        nextFieldErrors.itemsGeneral =
-          'At least one complete, valid line item is required.';
-      }
-    }
-
-    if (!tax.trim() || parseCostAmount(tax) === null) {
-      nextFieldErrors.tax = 'Enter a valid non-negative tax amount.';
-    }
-    if (!discount.trim() || parseCostAmount(discount) === null) {
-      nextFieldErrors.discount = 'Enter a valid non-negative discount.';
-    }
-
-    setFieldErrors(nextFieldErrors);
-    setItemErrors(nextItemErrors);
-
-    return (
-      Object.keys(nextFieldErrors).length === 0 &&
-      Object.keys(nextItemErrors).length === 0
-    );
-  };
-
-  const handleSaveDraft = () => {
+  const handleSubmitQuotation = async (targetStatus: 'sent' | 'draft') => {
+    if (submitting) return;
     setOpenDropdown(null);
-    setDraftSaved(true);
-    onSaveDraftPress?.(buildFormData());
-  };
+    setFormError(null);
+    setSuccessMsg(null);
 
-  const handleGenerateQuotation = () => {
-    setOpenDropdown(null);
-    if (!validateForm()) {
-      setPreparedNotice(false);
+    if (!vehicleId && !registration.trim()) {
+      setFormError('Select or look up a registered vehicle first.');
       return;
     }
 
-    const baseData = buildFormData();
-    const prepared: PreparedQuotation = {
-      ...baseData,
-      subtotal: totals.subtotal,
-      taxAmount: totals.taxAmount,
-      discountAmount: totals.discountAmount,
-      total: totals.total,
-      preparedAt: new Date().toISOString(),
-    };
+    const parsedItems = items
+      .map((item) => {
+        const desc = item.description.trim();
+        const qty = parsePositiveQuantity(item.quantity);
+        const unit = parseCostAmount(item.unitPrice);
+        if (!desc || qty === null || unit === null) return null;
+        return {
+          description: desc,
+          quantity: qty,
+          unitPrice: unit,
+          total: qty * unit,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
 
-    setPreparedNotice(true);
-    setDraftSaved(false);
-    onGenerateQuotationPress?.(prepared);
+    if (parsedItems.length === 0) {
+      setFormError(
+        'Add at least one complete line item with description, quantity > 0, and valid unit price.'
+      );
+      return;
+    }
+
+    const labourNum = parseCostAmount(estimatedLabour);
+    if (estimatedLabour.trim() && labourNum === null) {
+      setFormError('Estimated labour must be a valid non-negative number.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const combinedNotes = [
+        serviceType.trim() ? `Service: ${serviceType.trim()}` : '',
+        notes.trim(),
+      ]
+        .filter(Boolean)
+        .join(' · ');
+
+      const created = await garageService.createQuotation({
+        vehicleId: vehicleId || undefined,
+        registrationNumber: !vehicleId ? registration.trim() : undefined,
+        items: parsedItems,
+        estimatedLabour: labourNum ?? 0,
+        estimatedParts: totals.itemsSubtotal,
+        totalAmount: totals.total,
+        validUntil: validUntil.trim() || undefined,
+        notes: combinedNotes || undefined,
+        status: targetStatus,
+      });
+
+      const base = buildFormData(created);
+      const prepared: PreparedQuotation = {
+        ...base,
+        subtotal: totals.itemsSubtotal,
+        taxAmount: 0,
+        discountAmount: 0,
+        total: created.totalAmount ?? totals.total,
+        createdQuotation: created,
+        preparedAt: new Date().toISOString(),
+      };
+
+      setQuotations((prev) => [created, ...prev]);
+      setSuccessMsg(
+        `Quotation ${created.quotationNumber} saved (${created.status}).`
+      );
+      if (targetStatus === 'draft') {
+        onSaveDraftPress?.(base);
+      }
+      onGenerateQuotationPress?.(prepared);
+    } catch (err) {
+      setFormError(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to save quotation. Please check all fields and retry.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleUpdateQuotationStatus = async (
+    quotationId: string,
+    status: 'sent' | 'cancelled'
+  ) => {
+    if (updatingStatusId) return;
+    setUpdatingStatusId(quotationId);
+    try {
+      const updated = await garageService.updateQuotationStatus(quotationId, status);
+      setQuotations((prev) =>
+        prev.map((q) => (q._id === updated._id ? updated : q))
+      );
+    } catch (err) {
+      setQuotationsError(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to update quotation status.'
+      );
+    } finally {
+      setUpdatingStatusId(null);
+    }
+  };
+
+  const getStatusStyle = (status: string) => {
+    switch (status) {
+      case 'approved':
+        return { bg: '#ecfdf5', text: '#15803d', label: 'Approved' };
+      case 'sent':
+        return { bg: '#eff6ff', text: '#0056A2', label: 'Sent' };
+      case 'rejected':
+      case 'cancelled':
+        return { bg: '#fef2f2', text: '#dc2626', label: status };
+      case 'expired':
+        return { bg: '#f1f5f9', text: '#475569', label: 'Expired' };
+      default:
+        return { bg: '#fffbeb', text: '#b45309', label: 'Draft' };
+    }
   };
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* 1. HEADER */}
+      {/* HEADER */}
       <View style={styles.headerBar}>
         <Image
           source={require('../../assets/autocare-logo.png')}
@@ -485,7 +453,6 @@ export const GenerateQuotationScreen: React.FC<
           accessible
           accessibilityLabel="AutoCare 360 Logo"
         />
-
         <View style={styles.headerActions}>
           <TouchableOpacity
             style={styles.headerIconButton}
@@ -494,9 +461,7 @@ export const GenerateQuotationScreen: React.FC<
             accessibilityLabel="Notifications"
           >
             <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
           </TouchableOpacity>
-
           <TouchableOpacity
             style={styles.headerIconButton}
             onPress={() => onMenuPress?.()}
@@ -508,61 +473,115 @@ export const GenerateQuotationScreen: React.FC<
         </View>
       </View>
 
-      {/* SCROLLABLE BODY */}
-      <ScrollView
-        style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        {/* 2. BACK + PAGE INTRO */}
-        <TouchableOpacity
-          style={styles.backButton}
-          onPress={() => onBackPress?.(buildFormData())}
-          activeOpacity={0.7}
-          accessibilityLabel="Back to Garage Overview"
+        <ScrollView
+          style={styles.scrollView}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => loadData(true)}
+              tintColor="#0056A2"
+            />
+          }
         >
-          <Ionicons name="chevron-back" size={18} color="#0056A2" />
-          <Text style={styles.backButtonText}>Back</Text>
-        </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.backButton}
+            onPress={() => onBackPress?.(buildFormData())}
+            activeOpacity={0.7}
+          >
+            <Ionicons name="chevron-back" size={18} color="#0056A2" />
+            <Text style={styles.backButtonText}>Back</Text>
+          </TouchableOpacity>
 
-        <View style={styles.pageIntro}>
-          <Text style={styles.eyebrow}>BR3 / GARAGE SERVICE MANAGEMENT</Text>
-          <Text style={styles.pageTitle}>Generate quotation</Text>
-          <Text style={styles.pageSubtitle}>
-            Create a service quotation and share it with the vehicle owner.
-          </Text>
-        </View>
-
-        {/* 3. VEHICLE & CUSTOMER CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="car-sport-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Vehicle &amp; customer</Text>
+          <View style={styles.pageIntro}>
+            <Text style={styles.eyebrow}>GARAGE BILLING</Text>
+            <Text style={styles.pageTitle}>Quotations</Text>
+            <Text style={styles.pageSubtitle}>
+              Create and send itemized service quotations to registered vehicle
+              owners.
+            </Text>
           </View>
 
-          <View style={styles.divider} />
+          {formError ? (
+            <View style={styles.errorBanner}>
+              <Ionicons name="alert-circle-outline" size={17} color="#dc2626" />
+              <Text style={styles.errorBannerText}>{formError}</Text>
+            </View>
+          ) : null}
 
-          {/* Vehicle selector */}
-          <View style={styles.fieldGroup}>
-            <Text style={styles.fieldLabel}>Vehicle</Text>
+          {successMsg ? (
+            <View style={styles.successBanner}>
+              <Ionicons name="checkmark-circle" size={17} color="#15803d" />
+              <Text style={styles.successBannerText}>{successMsg}</Text>
+            </View>
+          ) : null}
+
+          {/* VEHICLE SELECTION CARD */}
+          <View style={styles.card}>
+            <View style={styles.cardHeaderRow}>
+              <View style={styles.cardIconBox}>
+                <Ionicons name="car-sport-outline" size={17} color="#0056A2" />
+              </View>
+              <Text style={styles.cardTitle}>Vehicle</Text>
+            </View>
+            <View style={styles.divider} />
+
+            {/* Lookup by registration / VIN */}
+            <Text style={styles.fieldLabel}>Lookup registered vehicle</Text>
+            <View style={styles.lookupRow}>
+              <TextInput
+                style={styles.lookupInput}
+                value={lookupTerm}
+                onChangeText={setLookupTerm}
+                placeholder="Registration number or VIN"
+                placeholderTextColor="#94a3b8"
+                autoCapitalize="characters"
+                onSubmitEditing={handleLookupVehicle}
+              />
+              <TouchableOpacity
+                style={[styles.lookupBtn, lookupLoading && styles.disabledBtn]}
+                onPress={handleLookupVehicle}
+                disabled={lookupLoading}
+              >
+                {lookupLoading ? (
+                  <ActivityIndicator size="small" color="#ffffff" />
+                ) : (
+                  <Text style={styles.lookupBtnText}>Lookup</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+            {lookupError ? (
+              <Text style={styles.errorText}>{lookupError}</Text>
+            ) : null}
+
+            {/* Linked vehicles dropdown */}
+            <Text style={[styles.fieldLabel, { marginTop: 12 }]}>
+              Selected vehicle
+            </Text>
             <TouchableOpacity
-              style={[
-                styles.selectorBox,
-                fieldErrors.vehicleLabel ? styles.inputErrorBorder : null,
-              ]}
+              style={styles.selectorBox}
               onPress={() =>
-                setOpenDropdown((prev) =>
-                  prev === 'vehicle' ? null : 'vehicle'
-                )
+                setOpenDropdown((p) => (p === 'vehicle' ? null : 'vehicle'))
               }
               activeOpacity={0.8}
-              accessibilityLabel="Select vehicle"
             >
-              <Text style={styles.selectorText} numberOfLines={1}>
-                {vehicleLabel}
+              <Text
+                style={[
+                  styles.selectorText,
+                  !vehicleLabel ? { color: '#94a3b8' } : null,
+                ]}
+                numberOfLines={1}
+              >
+                {vehicleLabel ||
+                  (loadingVehicles
+                    ? 'Loading customer vehicles...'
+                    : 'Choose from customer vehicles or use lookup')}
               </Text>
               <Ionicons
                 name={openDropdown === 'vehicle' ? 'chevron-up' : 'chevron-down'}
@@ -570,585 +589,406 @@ export const GenerateQuotationScreen: React.FC<
                 color="#64748b"
               />
             </TouchableOpacity>
-            {fieldErrors.vehicleLabel ? (
-              <Text style={styles.errorText}>{fieldErrors.vehicleLabel}</Text>
-            ) : null}
 
             {openDropdown === 'vehicle' ? (
               <View style={styles.dropdownMenu}>
-                {GARAGE_VEHICLE_RECORDS.map((record, idx) => {
-                  const label = formatVehicleLabel(record);
-                  const isSelected = record.id === vehicleId;
-                  return (
-                    <TouchableOpacity
-                      key={record.id}
-                      style={[
-                        styles.dropdownOption,
-                        idx < GARAGE_VEHICLE_RECORDS.length - 1
-                          ? styles.dropdownOptionBorder
-                          : null,
-                        isSelected ? styles.dropdownOptionSelected : null,
-                      ]}
-                      onPress={() => handleSelectVehicle(record)}
-                      activeOpacity={0.75}
-                    >
-                      <View style={styles.dropdownOptionTextCol}>
-                        <Text
-                          style={[
-                            styles.dropdownOptionText,
-                            isSelected ? styles.dropdownOptionTextSelected : null,
-                          ]}
-                        >
-                          {label}
-                        </Text>
-                        <Text style={styles.dropdownOptionSubtext}>
-                          {record.owner} ·{' '}
-                          {OWNER_CONTACTS[record.id] ?? '077 123 4567'}
-                        </Text>
-                      </View>
-                      {isSelected ? (
-                        <Ionicons name="checkmark" size={17} color="#0056A2" />
-                      ) : null}
-                    </TouchableOpacity>
-                  );
-                })}
+                {vehicles.length === 0 ? (
+                  <Text style={styles.emptyDropdownText}>
+                    No linked customer vehicles yet. Use lookup above.
+                  </Text>
+                ) : (
+                  vehicles.map((rec, idx) => {
+                    const isSelected = rec.id === vehicleId;
+                    return (
+                      <TouchableOpacity
+                        key={rec.id}
+                        style={[
+                          styles.dropdownOption,
+                          idx < vehicles.length - 1
+                            ? styles.dropdownOptionBorder
+                            : null,
+                          isSelected ? styles.dropdownOptionSelected : null,
+                        ]}
+                        onPress={() => handleSelectVehicle(rec)}
+                      >
+                        <View style={{ flex: 1 }}>
+                          <Text
+                            style={[
+                              styles.dropdownOptionText,
+                              isSelected ? styles.dropdownOptionTextSelected : null,
+                            ]}
+                          >
+                            {formatVehicleLabel(rec)}
+                          </Text>
+                          <Text style={styles.dropdownOptionSubtext}>
+                            Owner: {rec.owner}
+                          </Text>
+                        </View>
+                        {isSelected ? (
+                          <Ionicons name="checkmark" size={17} color="#0056A2" />
+                        ) : null}
+                      </TouchableOpacity>
+                    );
+                  })
+                )}
               </View>
             ) : null}
-          </View>
 
-          {/* Owner & Contact (read-only styled) */}
-          <View style={styles.twoColRow}>
-            <View style={styles.halfCol}>
-              <Text style={styles.fieldLabel}>Owner</Text>
-              <View style={styles.readOnlyBox}>
-                <Ionicons name="person-outline" size={15} color="#64748b" />
-                <Text style={styles.readOnlyText} numberOfLines={1}>
-                  {owner}
-                </Text>
-              </View>
-              {fieldErrors.owner ? (
-                <Text style={styles.errorText}>{fieldErrors.owner}</Text>
-              ) : null}
-            </View>
-
-            <View style={styles.halfCol}>
-              <Text style={styles.fieldLabel}>Contact</Text>
-              <View style={styles.readOnlyBox}>
-                <Ionicons name="call-outline" size={15} color="#64748b" />
-                <Text style={styles.readOnlyText} numberOfLines={1}>
-                  {contact}
-                </Text>
-              </View>
-            </View>
-          </View>
-        </View>
-
-        {/* 4. QUOTATION DETAILS CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="document-text-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Quotation details</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          {/* Quotation number */}
-          <View style={styles.fieldGroup}>
-            <Text style={styles.fieldLabel}>Quotation number</Text>
-            <View
-              style={[
-                styles.inputBox,
-                fieldErrors.quotationNumber ? styles.inputErrorBorder : null,
-              ]}
-            >
-              <Ionicons
-                name="pricetag-outline"
-                size={16}
-                color="#64748b"
-                style={styles.inputIcon}
-              />
-              <TextInput
-                style={styles.textInput}
-                value={quotationNumber}
-                onChangeText={(text) => {
-                  setQuotationNumber(text);
-                  setDraftSaved(false);
-                  setPreparedNotice(false);
-                  clearFieldError('quotationNumber');
-                }}
-                placeholder="QT-2026-091"
-                placeholderTextColor="#94a3b8"
-                accessibilityLabel="Quotation number"
-              />
-            </View>
-            {fieldErrors.quotationNumber ? (
-              <Text style={styles.errorText}>{fieldErrors.quotationNumber}</Text>
-            ) : null}
-          </View>
-
-          {/* Date & Valid until */}
-          <View style={[styles.twoColRow, styles.fieldGroup]}>
-            <View style={styles.halfCol}>
-              <Text style={styles.fieldLabel}>Date</Text>
-              <View
-                style={[
-                  styles.inputBox,
-                  fieldErrors.date ? styles.inputErrorBorder : null,
-                ]}
-              >
-                <TextInput
-                  style={styles.textInput}
-                  value={date}
-                  onChangeText={(text) => {
-                    setDate(text);
-                    setDraftSaved(false);
-                    setPreparedNotice(false);
-                    clearFieldError('date');
-                  }}
-                  placeholder="23 Sep 2026"
-                  placeholderTextColor="#94a3b8"
-                  accessibilityLabel="Quotation date"
-                />
-              </View>
-              {fieldErrors.date ? (
-                <Text style={styles.errorText}>{fieldErrors.date}</Text>
-              ) : null}
-            </View>
-
-            <View style={styles.halfCol}>
-              <Text style={styles.fieldLabel}>Valid until</Text>
-              <View
-                style={[
-                  styles.inputBox,
-                  fieldErrors.validUntil ? styles.inputErrorBorder : null,
-                ]}
-              >
-                <TextInput
-                  style={styles.textInput}
-                  value={validUntil}
-                  onChangeText={(text) => {
-                    setValidUntil(text);
-                    setDraftSaved(false);
-                    setPreparedNotice(false);
-                    clearFieldError('validUntil');
-                  }}
-                  placeholder="30 Sep 2026"
-                  placeholderTextColor="#94a3b8"
-                  accessibilityLabel="Valid until date"
-                />
-              </View>
-              {fieldErrors.validUntil ? (
-                <Text style={styles.errorText}>{fieldErrors.validUntil}</Text>
-              ) : null}
-            </View>
-          </View>
-
-          {/* Service type selector */}
-          <View style={styles.fieldGroupLast}>
-            <Text style={styles.fieldLabel}>Service type</Text>
-            <TouchableOpacity
-              style={[
-                styles.selectorBox,
-                fieldErrors.serviceType ? styles.inputErrorBorder : null,
-              ]}
-              onPress={() =>
-                setOpenDropdown((prev) =>
-                  prev === 'serviceType' ? null : 'serviceType'
-                )
-              }
-              activeOpacity={0.8}
-              accessibilityLabel="Select service type"
-            >
-              <Text style={styles.selectorText} numberOfLines={1}>
-                {serviceType}
+            {owner ? (
+              <Text style={styles.helperCaption}>
+                Registered owner: {owner}
               </Text>
-              <Ionicons
-                name={
-                  openDropdown === 'serviceType' ? 'chevron-up' : 'chevron-down'
-                }
-                size={18}
-                color="#64748b"
-              />
-            </TouchableOpacity>
-            {fieldErrors.serviceType ? (
-              <Text style={styles.errorText}>{fieldErrors.serviceType}</Text>
             ) : null}
+          </View>
 
-            {openDropdown === 'serviceType' ? (
-              <View style={styles.dropdownMenu}>
-                {SERVICE_TYPE_OPTIONS.map((option, idx) => {
-                  const isSelected = option === serviceType;
-                  return (
+          {/* QUOTATION DETAILS CARD */}
+          <View style={styles.card}>
+            <View style={styles.cardHeaderRow}>
+              <View style={styles.cardIconBox}>
+                <Ionicons name="document-text-outline" size={17} color="#0056A2" />
+              </View>
+              <Text style={styles.cardTitle}>Quotation details</Text>
+            </View>
+            <View style={styles.divider} />
+
+            <View style={styles.twoColRow}>
+              <View style={styles.halfCol}>
+                <DateField
+                  label="Valid until"
+                  value={validUntil}
+                  onChange={setValidUntil}
+                />
+              </View>
+              <View style={styles.halfCol}>
+                <Text style={styles.fieldLabel}>Estimated labour (LKR)</Text>
+                <TextInput
+                  style={styles.textInput}
+                  value={estimatedLabour}
+                  onChangeText={setEstimatedLabour}
+                  keyboardType="numeric"
+                  placeholder="0"
+                  placeholderTextColor="#94a3b8"
+                />
+              </View>
+            </View>
+
+            <View style={{ marginTop: 12 }}>
+              <Text style={styles.fieldLabel}>Service type</Text>
+              <TouchableOpacity
+                style={styles.selectorBox}
+                onPress={() =>
+                  setOpenDropdown((p) =>
+                    p === 'serviceType' ? null : 'serviceType'
+                  )
+                }
+              >
+                <Text style={styles.selectorText} numberOfLines={1}>
+                  {serviceType}
+                </Text>
+                <Ionicons
+                  name={
+                    openDropdown === 'serviceType' ? 'chevron-up' : 'chevron-down'
+                  }
+                  size={18}
+                  color="#64748b"
+                />
+              </TouchableOpacity>
+              {openDropdown === 'serviceType' ? (
+                <View style={styles.dropdownMenu}>
+                  {SERVICE_TYPE_OPTIONS.map((opt, idx) => (
                     <TouchableOpacity
-                      key={option}
+                      key={opt}
                       style={[
                         styles.dropdownOption,
                         idx < SERVICE_TYPE_OPTIONS.length - 1
                           ? styles.dropdownOptionBorder
                           : null,
-                        isSelected ? styles.dropdownOptionSelected : null,
+                        opt === serviceType ? styles.dropdownOptionSelected : null,
                       ]}
-                      onPress={() => handleSelectServiceType(option)}
-                      activeOpacity={0.75}
+                      onPress={() => {
+                        setServiceType(opt);
+                        setOpenDropdown(null);
+                      }}
                     >
-                      <Text
-                        style={[
-                          styles.dropdownOptionText,
-                          isSelected ? styles.dropdownOptionTextSelected : null,
-                        ]}
-                      >
-                        {option}
-                      </Text>
-                      {isSelected ? (
-                        <Ionicons name="checkmark" size={17} color="#0056A2" />
-                      ) : null}
+                      <Text style={styles.dropdownOptionText}>{opt}</Text>
                     </TouchableOpacity>
-                  );
-                })}
-              </View>
-            ) : null}
-          </View>
-        </View>
-
-        {/* 5. SERVICE ITEMS CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderSpread}>
-            <View style={styles.cardHeaderRow}>
-              <View style={styles.cardIconBox}>
-                <Ionicons name="list-outline" size={17} color="#0056A2" />
-              </View>
-              <Text style={styles.cardTitle}>Service items</Text>
-            </View>
-            <View style={styles.countPill}>
-              <Text style={styles.countPillText}>
-                {items.length} {items.length === 1 ? 'item' : 'items'}
-              </Text>
+                  ))}
+                </View>
+              ) : null}
             </View>
           </View>
 
-          <View style={styles.divider} />
+          {/* LINE ITEMS CARD */}
+          <View style={styles.card}>
+            <View style={styles.cardHeaderSpread}>
+              <View style={styles.cardHeaderRow}>
+                <View style={styles.cardIconBox}>
+                  <Ionicons name="list-outline" size={17} color="#0056A2" />
+                </View>
+                <Text style={styles.cardTitle}>Itemized work &amp; parts</Text>
+              </View>
+              <TouchableOpacity style={styles.addRowBtn} onPress={handleAddItem}>
+                <Ionicons name="add" size={16} color="#0056A2" />
+                <Text style={styles.addRowBtnText}>Add item</Text>
+              </TouchableOpacity>
+            </View>
+            <View style={styles.divider} />
 
-          <View style={styles.lineItemsList}>
             {items.map((item, idx) => {
-              const rowErr = itemErrors[item.id];
-              const qtyNum = parsePositiveQuantity(item.quantity);
-              const unitNum = parseCostAmount(item.unitPrice);
-              const lineAmount =
-                qtyNum !== null && unitNum !== null
-                  ? formatLkr(qtyNum * unitNum)
-                  : '—';
-
+              const qty = parsePositiveQuantity(item.quantity);
+              const unit = parseCostAmount(item.unitPrice);
+              const rowTotal = qty !== null && unit !== null ? qty * unit : 0;
               return (
                 <View key={item.id} style={styles.lineItemCard}>
-                  <View style={styles.lineItemHeaderRow}>
-                    <Text style={styles.lineItemIndex}>Item {idx + 1}</Text>
+                  <View style={styles.lineItemHeader}>
+                    <Text style={styles.lineItemIndex}>Item #{idx + 1}</Text>
                     {items.length > 1 ? (
-                      <TouchableOpacity
-                        style={styles.removeRowButton}
-                        onPress={() => handleRemoveItem(item.id)}
-                        activeOpacity={0.75}
-                        accessibilityLabel={`Remove item ${idx + 1}`}
-                      >
-                        <Ionicons
-                          name="trash-outline"
-                          size={13}
-                          color="#dc2626"
-                        />
-                        <Text style={styles.removeRowText}>Remove</Text>
+                      <TouchableOpacity onPress={() => handleRemoveItem(item.id)}>
+                        <Ionicons name="trash-outline" size={16} color="#dc2626" />
                       </TouchableOpacity>
                     ) : null}
                   </View>
 
-                  {/* Description */}
-                  <View style={styles.lineItemField}>
-                    <Text style={styles.miniLabel}>Description</Text>
-                    <TextInput
-                      style={[
-                        styles.compactInput,
-                        rowErr?.description ? styles.inputErrorBorder : null,
-                      ]}
-                      value={item.description}
-                      onChangeText={(text) =>
-                        handleUpdateItem(item.id, 'description', text)
-                      }
-                      placeholder="Service or part description"
-                      placeholderTextColor="#94a3b8"
-                      accessibilityLabel={`Item ${idx + 1} description`}
-                    />
-                    {rowErr?.description ? (
-                      <Text style={styles.errorText}>{rowErr.description}</Text>
-                    ) : null}
-                  </View>
+                  <TextInput
+                    style={[styles.textInput, { marginBottom: 8 }]}
+                    value={item.description}
+                    onChangeText={(t) => handleUpdateItem(item.id, 'description', t)}
+                    placeholder="Description (e.g. Engine oil & filter)"
+                    placeholderTextColor="#94a3b8"
+                  />
 
-                  {/* Qty + Unit Price */}
-                  <View style={styles.itemNumbersRow}>
-                    <View style={styles.qtyCol}>
-                      <Text style={styles.miniLabel}>Qty</Text>
+                  <View style={styles.twoColRow}>
+                    <View style={{ width: 88 }}>
+                      <Text style={styles.smallLabel}>Qty</Text>
                       <TextInput
-                        style={[
-                          styles.compactInput,
-                          rowErr?.quantity ? styles.inputErrorBorder : null,
-                        ]}
+                        style={styles.textInput}
                         value={item.quantity}
-                        onChangeText={(text) =>
-                          handleUpdateItem(item.id, 'quantity', text)
-                        }
+                        onChangeText={(t) => handleUpdateItem(item.id, 'quantity', t)}
                         keyboardType="numeric"
                         placeholder="1"
                         placeholderTextColor="#94a3b8"
-                        accessibilityLabel={`Item ${idx + 1} quantity`}
                       />
-                      {rowErr?.quantity ? (
-                        <Text style={styles.errorText}>{rowErr.quantity}</Text>
-                      ) : null}
                     </View>
-
-                    <View style={styles.unitCol}>
-                      <Text style={styles.miniLabel}>Unit</Text>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.smallLabel}>Unit price (LKR)</Text>
                       <TextInput
-                        style={[
-                          styles.compactInput,
-                          rowErr?.unitPrice ? styles.inputErrorBorder : null,
-                        ]}
+                        style={styles.textInput}
                         value={item.unitPrice}
-                        onChangeText={(text) =>
-                          handleUpdateItem(item.id, 'unitPrice', text)
-                        }
-                        placeholder="LKR 0"
+                        onChangeText={(t) => handleUpdateItem(item.id, 'unitPrice', t)}
+                        keyboardType="numeric"
+                        placeholder="15000"
                         placeholderTextColor="#94a3b8"
-                        accessibilityLabel={`Item ${idx + 1} unit price`}
                       />
-                      {rowErr?.unitPrice ? (
-                        <Text style={styles.errorText}>{rowErr.unitPrice}</Text>
-                      ) : null}
                     </View>
                   </View>
 
-                  {/* Calculated Line Amount */}
-                  <View style={styles.lineAmountBar}>
-                    <Text style={styles.lineAmountLabel}>Amount</Text>
-                    <Text style={styles.lineAmountValue}>{lineAmount}</Text>
-                  </View>
+                  <Text style={styles.rowTotalText}>
+                    Line total: {formatLkr(rowTotal)}
+                  </Text>
                 </View>
               );
             })}
-          </View>
 
-          {fieldErrors.itemsGeneral ? (
-            <Text style={styles.errorText}>{fieldErrors.itemsGeneral}</Text>
-          ) : null}
-
-          <TouchableOpacity
-            style={styles.addItemButton}
-            onPress={handleAddItem}
-            activeOpacity={0.8}
-          >
-            <Text style={styles.addItemButtonText}>+ Add item</Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* 6. COST SUMMARY CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="calculator-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Cost summary</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          {/* Subtotal */}
-          <View style={styles.summaryRow}>
-            <Text style={styles.summaryLabel}>Subtotal</Text>
-            <Text style={styles.summaryValue}>
-              {formatLkr(totals.subtotal)}
+            <Text style={[styles.fieldLabel, { marginTop: 10 }]}>
+              Notes (optional)
             </Text>
-          </View>
+            <TextInput
+              style={styles.notesInput}
+              value={notes}
+              onChangeText={setNotes}
+              multiline
+              textAlignVertical="top"
+              placeholder="Warranty notes, parts availability, or validity terms"
+              placeholderTextColor="#94a3b8"
+            />
 
-          {/* Editable Tax & Discount */}
-          <View style={styles.twoColRow}>
-            <View style={styles.halfCol}>
-              <Text style={styles.fieldLabel}>Tax</Text>
-              <View
-                style={[
-                  styles.inputBox,
-                  fieldErrors.tax ? styles.inputErrorBorder : null,
-                ]}
-              >
-                <TextInput
-                  style={styles.textInput}
-                  value={tax}
-                  onChangeText={handleTaxChange}
-                  placeholder="LKR 0"
-                  placeholderTextColor="#94a3b8"
-                  accessibilityLabel="Tax amount"
-                />
+            <View style={styles.totalSummaryBox}>
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryLabel}>Items subtotal</Text>
+                <Text style={styles.summaryValue}>
+                  {formatLkr(totals.itemsSubtotal)}
+                </Text>
               </View>
-              {fieldErrors.tax ? (
-                <Text style={styles.errorText}>{fieldErrors.tax}</Text>
-              ) : null}
-            </View>
-
-            <View style={styles.halfCol}>
-              <Text style={styles.fieldLabel}>Discount</Text>
-              <View
-                style={[
-                  styles.inputBox,
-                  fieldErrors.discount ? styles.inputErrorBorder : null,
-                ]}
-              >
-                <TextInput
-                  style={styles.textInput}
-                  value={discount}
-                  onChangeText={handleDiscountChange}
-                  placeholder="LKR 0"
-                  placeholderTextColor="#94a3b8"
-                  accessibilityLabel="Discount amount"
-                />
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryLabel}>Estimated labour</Text>
+                <Text style={styles.summaryValue}>
+                  {formatLkr(totals.labourNum)}
+                </Text>
               </View>
-              {fieldErrors.discount ? (
-                <Text style={styles.errorText}>{fieldErrors.discount}</Text>
-              ) : null}
+              <View style={styles.totalDivider} />
+              <View style={styles.summaryRow}>
+                <Text style={styles.totalLabel}>Estimated total</Text>
+                <Text style={styles.totalValue}>{formatLkr(totals.total)}</Text>
+              </View>
             </View>
+
+            <TouchableOpacity
+              style={[styles.primaryButton, submitting && styles.disabledBtn]}
+              onPress={() => handleSubmitQuotation('sent')}
+              disabled={submitting}
+              activeOpacity={0.85}
+            >
+              {submitting ? (
+                <ActivityIndicator size="small" color="#ffffff" />
+              ) : (
+                <>
+                  <Ionicons name="paper-plane-outline" size={16} color="#ffffff" />
+                  <Text style={styles.primaryButtonText}>
+                    Create &amp; Send Quotation
+                  </Text>
+                </>
+              )}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.secondaryButton, submitting && styles.disabledBtn]}
+              onPress={() => handleSubmitQuotation('draft')}
+              disabled={submitting}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="bookmark-outline" size={16} color="#0056A2" />
+              <Text style={styles.secondaryButtonText}>Save as Draft</Text>
+            </TouchableOpacity>
           </View>
 
-          {/* Total */}
-          <View style={styles.totalSummaryBox}>
-            <View style={styles.totalTopRow}>
-              <Text style={styles.totalLabel}>Total</Text>
-              <Text style={styles.totalValue}>{formatLkr(totals.total)}</Text>
-            </View>
-            <Text style={styles.totalHint}>
-              Subtotal + Tax − Discount (clamped at LKR 0 minimum)
-            </Text>
-          </View>
-        </View>
-
-        {/* 7. NOTES CARD */}
-        <View style={styles.card}>
-          <Text style={styles.notesLabel}>Notes</Text>
-          <TextInput
-            style={styles.notesInput}
-            value={notes}
-            onChangeText={(text) => {
-              setNotes(text);
-              setDraftSaved(false);
-              setPreparedNotice(false);
-            }}
-            multiline
-            textAlignVertical="top"
-            placeholder={DEFAULT_NOTES}
-            placeholderTextColor="#94a3b8"
-            accessibilityLabel="Quotation notes"
-          />
-        </View>
-
-        {/* 8. COMPACT LOCAL QUOTATION PREVIEW */}
-        <View style={styles.previewCard}>
-          <View style={styles.previewHeaderRow}>
-            <View style={styles.previewBadge}>
-              <Ionicons name="eye-outline" size={13} color="#0056A2" />
-              <Text style={styles.previewBadgeText}>QUOTATION PREVIEW</Text>
-            </View>
-            <Text style={styles.previewNumber}>
-              {quotationNumber || 'QT-2026-091'}
-            </Text>
-          </View>
-
-          <Text style={styles.previewVehicle}>{vehicleLabel}</Text>
-          <Text style={styles.previewMeta}>
-            {owner} · Valid until {validUntil || '—'} · {totals.validItemCount}{' '}
-            {totals.validItemCount === 1 ? 'item' : 'items'}
-          </Text>
-
-          <View style={styles.previewDivider} />
-
-          <View style={styles.previewTotalRow}>
-            <Text style={styles.previewTotalLabel}>Estimated total</Text>
-            <Text style={styles.previewTotalValue}>
-              {formatLkr(totals.total)}
-            </Text>
-          </View>
-        </View>
-
-        {/* 9. PRIMARY ACTIONS */}
-        <View style={styles.actionsSection}>
-          <TouchableOpacity
-            style={styles.primaryButton}
-            onPress={handleGenerateQuotation}
-            activeOpacity={0.85}
-          >
-            <Ionicons name="document-text-outline" size={17} color="#ffffff" />
-            <Text style={styles.primaryButtonText}>Generate quotation</Text>
-          </TouchableOpacity>
-
-          {preparedNotice ? (
-            <View style={styles.preparedStatusBox}>
-              <Ionicons name="checkmark-circle" size={16} color="#0056A2" />
-              <Text style={styles.preparedStatusText}>
-                Quotation prepared locally — backend submission not performed.
+          {/* RECENT QUOTATIONS LIST */}
+          <View style={styles.card}>
+            <View style={styles.cardHeaderRow}>
+              <View style={styles.cardIconBox}>
+                <Ionicons name="time-outline" size={17} color="#0056A2" />
+              </View>
+              <Text style={styles.cardTitle}>
+                Recent quotations ({quotations.length})
               </Text>
             </View>
-          ) : null}
+            <View style={styles.divider} />
 
-          <TouchableOpacity
-            style={styles.saveDraftButton}
-            onPress={handleSaveDraft}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="bookmark-outline" size={16} color="#0056A2" />
-            <Text style={styles.saveDraftButtonText}>Save draft</Text>
-          </TouchableOpacity>
+            {loadingQuotations ? (
+              <View style={styles.centerState}>
+                <ActivityIndicator size="small" color="#0056A2" />
+                <Text style={styles.stateText}>Loading quotations...</Text>
+              </View>
+            ) : quotationsError ? (
+              <View style={styles.centerState}>
+                <Text style={styles.errorText}>{quotationsError}</Text>
+                <TouchableOpacity
+                  style={styles.retryBtn}
+                  onPress={() => loadData()}
+                >
+                  <Text style={styles.retryBtnText}>Retry</Text>
+                </TouchableOpacity>
+              </View>
+            ) : quotations.length === 0 ? (
+              <View style={styles.centerState}>
+                <Ionicons name="document-outline" size={26} color="#94a3b8" />
+                <Text style={styles.stateText}>
+                  No quotations created yet.
+                </Text>
+              </View>
+            ) : (
+              quotations.map((q) => {
+                const badge = getStatusStyle(q.status);
+                const isUpdating = updatingStatusId === q._id;
+                return (
+                  <View key={q._id} style={styles.quoteRowCard}>
+                    <View style={styles.quoteRowTop}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.quoteNumber}>{q.quotationNumber}</Text>
+                        <Text style={styles.quoteVehicle}>
+                          {formatVehicleRefLabel(q.vehicleId)}
+                        </Text>
+                      </View>
+                      <View
+                        style={[
+                          styles.statusBadge,
+                          { backgroundColor: badge.bg },
+                        ]}
+                      >
+                        <Text
+                          style={[styles.statusBadgeText, { color: badge.text }]}
+                        >
+                          {badge.label}
+                        </Text>
+                      </View>
+                    </View>
 
-          {draftSaved ? (
-            <View style={styles.draftHintRow}>
-              <Ionicons name="checkmark-circle" size={14} color="#15803d" />
-              <Text style={styles.draftHintText}>Draft saved locally</Text>
-            </View>
-          ) : null}
-        </View>
-      </ScrollView>
+                    <View style={styles.quoteMetaRow}>
+                      <Text style={styles.quoteAmount}>
+                        {formatLkr(q.totalAmount)}
+                      </Text>
+                      <Text style={styles.quoteDate}>
+                        {q.validUntil
+                          ? `Valid until ${formatShortDate(q.validUntil)}`
+                          : q.createdAt
+                          ? formatShortDate(q.createdAt)
+                          : ''}
+                      </Text>
+                    </View>
 
-      {/* 10. GARAGE BOTTOM NAVIGATION (BILLING ACTIVE) */}
+                    {q.status === 'draft' || q.status === 'sent' ? (
+                      <View style={styles.quoteActionsRow}>
+                        {q.status === 'draft' ? (
+                          <TouchableOpacity
+                            style={styles.smallActionBtn}
+                            disabled={isUpdating}
+                            onPress={() =>
+                              handleUpdateQuotationStatus(q._id, 'sent')
+                            }
+                          >
+                            <Text style={styles.smallActionText}>
+                              {isUpdating ? 'Updating...' : 'Mark Sent'}
+                            </Text>
+                          </TouchableOpacity>
+                        ) : null}
+                        <TouchableOpacity
+                          style={styles.smallDangerBtn}
+                          disabled={isUpdating}
+                          onPress={() =>
+                            handleUpdateQuotationStatus(q._id, 'cancelled')
+                          }
+                        >
+                          <Text style={styles.smallDangerText}>Cancel</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })
+            )}
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+
+      {/* BOTTOM NAV */}
       <View style={styles.bottomTabBar}>
         <TouchableOpacity
           style={styles.tabItem}
           onPress={() => onGaragePress?.()}
           activeOpacity={0.7}
-          accessibilityLabel="Garage"
         >
           <Ionicons name="construct-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Garage</Text>
         </TouchableOpacity>
-
         <TouchableOpacity
           style={styles.tabItem}
           onPress={() => onVehiclesPress?.()}
           activeOpacity={0.7}
-          accessibilityLabel="Vehicles"
         >
           <Ionicons name="car-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Vehicles</Text>
         </TouchableOpacity>
-
         <TouchableOpacity
           style={styles.tabItem}
           onPress={() => onJobsPress?.()}
           activeOpacity={0.7}
-          accessibilityLabel="Jobs"
         >
           <Ionicons name="clipboard-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Jobs</Text>
         </TouchableOpacity>
-
         <TouchableOpacity
           style={styles.tabItem}
           onPress={() => onBillingPress?.()}
           activeOpacity={0.7}
-          accessibilityLabel="Billing"
         >
           <Ionicons name="receipt" size={20} color="#0056A2" />
           <Text style={[styles.tabLabel, styles.tabLabelActive]}>Billing</Text>
@@ -1159,115 +999,56 @@ export const GenerateQuotationScreen: React.FC<
 };
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: '#ffffff',
-  },
+  safeArea: { flex: 1, backgroundColor: '#f8fafc' },
   headerBar: {
-    height: 58,
-    backgroundColor: '#ffffff',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
+    paddingVertical: 10,
+    backgroundColor: '#ffffff',
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
   },
-  headerLogo: {
-    height: 36,
-    width: 152,
-  },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
+  headerLogo: { width: 132, height: 34 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 38,
+    height: 38,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
     borderColor: '#e2e8f0',
     alignItems: 'center',
     justifyContent: 'center',
-    position: 'relative',
   },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
-  },
-  scrollView: {
-    flex: 1,
-    backgroundColor: '#f8fafc',
-  },
-  scrollContent: {
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 24,
-  },
+  scrollView: { flex: 1 },
+  scrollContent: { padding: 16, paddingBottom: 28, gap: 14 },
   backButton: {
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'flex-start',
-    gap: 2,
+    gap: 4,
     paddingVertical: 4,
-    paddingRight: 8,
-    marginBottom: 10,
   },
-  backButtonText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#0056A2',
-  },
-  pageIntro: {
-    marginBottom: 16,
-  },
+  backButtonText: { fontSize: 14, fontWeight: '700', color: '#0056A2' },
+  pageIntro: { gap: 4 },
   eyebrow: {
-    fontSize: 10.5,
+    fontSize: 11,
     fontWeight: '700',
-    letterSpacing: 0.9,
     color: '#0056A2',
-    marginBottom: 4,
+    letterSpacing: 0.7,
   },
-  pageTitle: {
-    fontSize: 24,
-    lineHeight: 30,
-    fontWeight: '800',
-    color: '#0f172a',
-    letterSpacing: -0.3,
-    marginBottom: 5,
-  },
-  pageSubtitle: {
-    fontSize: 13,
-    lineHeight: 19,
-    color: '#475569',
-  },
+  pageTitle: { fontSize: 22, fontWeight: '800', color: '#0f172a' },
+  pageSubtitle: { fontSize: 13, color: '#475569', lineHeight: 19 },
   card: {
     backgroundColor: '#ffffff',
     borderRadius: 16,
     borderWidth: 1,
     borderColor: '#e2e8f0',
-    padding: 16,
-    marginBottom: 14,
-    shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.03,
-    shadowRadius: 6,
-    elevation: 1,
+    padding: 15,
   },
-  cardHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 9,
-  },
+  cardHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   cardHeaderSpread: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1275,491 +1056,281 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   cardIconBox: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
-    backgroundColor: '#ebf5ff',
+    width: 32,
+    height: 32,
+    borderRadius: 9,
+    backgroundColor: '#eff6ff',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  cardTitle: {
-    fontSize: 15.5,
-    fontWeight: '800',
-    color: '#0f172a',
-    flexShrink: 1,
-  },
-  countPill: {
-    backgroundColor: '#ebf5ff',
-    borderWidth: 1,
-    borderColor: '#bfdbfe',
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-    borderRadius: 999,
-  },
-  countPillText: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: '#0056A2',
-  },
-  divider: {
-    height: 1,
-    backgroundColor: '#f1f5f9',
-    marginVertical: 13,
-  },
-  fieldGroup: {
-    marginBottom: 13,
-  },
-  fieldGroupLast: {
-    marginBottom: 0,
-  },
+  cardTitle: { fontSize: 15, fontWeight: '800', color: '#0f172a' },
+  divider: { height: 1, backgroundColor: '#e2e8f0', marginVertical: 12 },
   fieldLabel: {
     fontSize: 12,
     fontWeight: '700',
     color: '#334155',
-    marginBottom: 6,
-  },
-  miniLabel: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: '#475569',
     marginBottom: 5,
   },
-  twoColRow: {
-    flexDirection: 'row',
-    gap: 10,
+  smallLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#475569',
+    marginBottom: 4,
   },
-  halfCol: {
+  lookupRow: { flexDirection: 'row', gap: 8 },
+  lookupInput: {
     flex: 1,
-    minWidth: 0,
-  },
-  selectorBox: {
-    minHeight: 46,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 10,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    fontSize: 13.5,
+    color: '#0f172a',
     backgroundColor: '#f8fafc',
+  },
+  lookupBtn: {
+    backgroundColor: '#0056A2',
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    justifyContent: 'center',
+    alignItems: 'center',
+    minWidth: 74,
+  },
+  lookupBtnText: { color: '#ffffff', fontSize: 13, fontWeight: '700' },
+  selectorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     borderWidth: 1,
     borderColor: '#cbd5e1',
     borderRadius: 10,
     paddingHorizontal: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    paddingVertical: 11,
+    backgroundColor: '#f8fafc',
     gap: 8,
   },
-  selectorText: {
-    flex: 1,
-    fontSize: 13.5,
-    fontWeight: '600',
-    color: '#0f172a',
-  },
-  readOnlyBox: {
-    height: 44,
-    backgroundColor: '#f1f5f9',
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    borderRadius: 10,
-    paddingHorizontal: 11,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-  },
-  readOnlyText: {
-    flex: 1,
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#334155',
-  },
-  inputBox: {
-    height: 44,
-    backgroundColor: '#f8fafc',
-    borderWidth: 1,
-    borderColor: '#cbd5e1',
-    borderRadius: 10,
-    paddingHorizontal: 11,
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  inputIcon: {
-    marginRight: 7,
-  },
-  textInput: {
-    flex: 1,
-    height: '100%',
-    fontSize: 13.5,
-    fontWeight: '600',
-    color: '#0f172a',
-    padding: 0,
-  },
-  compactInput: {
-    height: 40,
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: '#cbd5e1',
-    borderRadius: 9,
-    paddingHorizontal: 10,
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#0f172a',
-  },
-  inputErrorBorder: {
-    borderColor: '#dc2626',
-    backgroundColor: '#fef2f2',
-  },
-  errorText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#dc2626',
-    marginTop: 4,
-  },
+  selectorText: { flex: 1, fontSize: 13.5, color: '#0f172a', fontWeight: '600' },
   dropdownMenu: {
     marginTop: 6,
-    backgroundColor: '#ffffff',
     borderWidth: 1,
     borderColor: '#cbd5e1',
     borderRadius: 10,
+    backgroundColor: '#ffffff',
     overflow: 'hidden',
   },
   dropdownOption: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 11,
     paddingHorizontal: 12,
-    gap: 8,
+    paddingVertical: 10,
   },
   dropdownOptionBorder: {
     borderBottomWidth: 1,
     borderBottomColor: '#f1f5f9',
   },
-  dropdownOptionSelected: {
-    backgroundColor: '#eff6ff',
-  },
-  dropdownOptionTextCol: {
-    flex: 1,
-    minWidth: 0,
-  },
-  dropdownOptionText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#0f172a',
-    flexShrink: 1,
-  },
-  dropdownOptionTextSelected: {
-    color: '#0056A2',
-    fontWeight: '700',
-  },
-  dropdownOptionSubtext: {
-    fontSize: 11.5,
-    color: '#64748b',
-    marginTop: 2,
-  },
-  lineItemsList: {
-    gap: 12,
-  },
-  lineItemCard: {
-    backgroundColor: '#f8fafc',
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    borderRadius: 12,
+  dropdownOptionSelected: { backgroundColor: '#eff6ff' },
+  dropdownOptionText: { fontSize: 13.5, color: '#0f172a', fontWeight: '600' },
+  dropdownOptionTextSelected: { color: '#0056A2' },
+  dropdownOptionSubtext: { fontSize: 11.5, color: '#64748b', marginTop: 1 },
+  emptyDropdownText: {
     padding: 12,
-  },
-  lineItemHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 8,
-  },
-  lineItemIndex: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#0056A2',
-  },
-  removeRowButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 7,
-    backgroundColor: '#fef2f2',
-    borderWidth: 1,
-    borderColor: '#fecaca',
-  },
-  removeRowText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#dc2626',
-  },
-  lineItemField: {
-    marginBottom: 10,
-  },
-  itemNumbersRow: {
-    flexDirection: 'row',
-    gap: 10,
-    marginBottom: 10,
-  },
-  qtyCol: {
-    width: 78,
-  },
-  unitCol: {
-    flex: 1,
-    minWidth: 0,
-  },
-  lineAmountBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-  },
-  lineAmountLabel: {
-    fontSize: 11.5,
-    fontWeight: '600',
+    fontSize: 12.5,
     color: '#64748b',
+    textAlign: 'center',
   },
-  lineAmountValue: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: '#0f172a',
-  },
-  addItemButton: {
-    marginTop: 12,
-    height: 42,
-    backgroundColor: '#ebf5ff',
-    borderWidth: 1,
-    borderColor: '#bfdbfe',
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  addItemButtonText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#0056A2',
-  },
-  summaryRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 13,
-  },
-  summaryLabel: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#475569',
-  },
-  summaryValue: {
-    fontSize: 14.5,
-    fontWeight: '800',
-    color: '#0f172a',
-  },
-  totalSummaryBox: {
-    backgroundColor: '#ebf5ff',
-    borderWidth: 1,
-    borderColor: '#bfdbfe',
-    borderRadius: 12,
-    padding: 13,
-    marginTop: 14,
-  },
-  totalTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-    marginBottom: 3,
-  },
-  totalLabel: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#004684',
-  },
-  totalValue: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: '#003566',
-  },
-  totalHint: {
-    fontSize: 11,
-    color: '#475569',
-    fontWeight: '500',
-  },
-  notesLabel: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#0f172a',
-    marginBottom: 8,
-  },
-  notesInput: {
-    minHeight: 84,
-    backgroundColor: '#f8fafc',
+  helperCaption: { fontSize: 12, color: '#475569', marginTop: 6 },
+  twoColRow: { flexDirection: 'row', gap: 10 },
+  halfCol: { flex: 1 },
+  textInput: {
     borderWidth: 1,
     borderColor: '#cbd5e1',
     borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 13,
-    lineHeight: 19,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    fontSize: 13.5,
     color: '#0f172a',
+    backgroundColor: '#f8fafc',
   },
-  previewCard: {
-    backgroundColor: '#ffffff',
-    borderRadius: 16,
+  notesInput: {
     borderWidth: 1,
-    borderColor: '#bfdbfe',
-    padding: 15,
-    marginBottom: 16,
+    borderColor: '#cbd5e1',
+    borderRadius: 10,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    minHeight: 72,
+    fontSize: 13,
+    color: '#0f172a',
+    backgroundColor: '#f8fafc',
   },
-  previewHeaderRow: {
+  addRowBtn: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: '#eff6ff',
+  },
+  addRowBtnText: { fontSize: 12, fontWeight: '700', color: '#0056A2' },
+  lineItemCard: {
+    backgroundColor: '#f8fafc',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    padding: 11,
+    marginBottom: 10,
+  },
+  lineItemHeader: {
+    flexDirection: 'row',
     justifyContent: 'space-between',
-    gap: 8,
-    marginBottom: 8,
-  },
-  previewBadge: {
-    flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    backgroundColor: '#ebf5ff',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
+    marginBottom: 7,
   },
-  previewBadgeText: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: '#0056A2',
-    letterSpacing: 0.5,
-  },
-  previewNumber: {
-    fontSize: 12.5,
-    fontWeight: '800',
-    color: '#0f172a',
-  },
-  previewVehicle: {
-    fontSize: 14.5,
-    fontWeight: '800',
-    color: '#0f172a',
-    marginBottom: 2,
-  },
-  previewMeta: {
+  lineItemIndex: { fontSize: 12, fontWeight: '700', color: '#475569' },
+  rowTotalText: {
     fontSize: 12,
-    color: '#475569',
-  },
-  previewDivider: {
-    height: 1,
-    backgroundColor: '#e2e8f0',
-    marginVertical: 10,
-  },
-  previewTotalRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  previewTotalLabel: {
-    fontSize: 12.5,
     fontWeight: '700',
-    color: '#475569',
-  },
-  previewTotalValue: {
-    fontSize: 16,
-    fontWeight: '800',
     color: '#0056A2',
+    marginTop: 8,
+    textAlign: 'right',
   },
-  actionsSection: {
-    gap: 10,
-    marginBottom: 4,
+  totalSummaryBox: {
+    marginTop: 14,
+    backgroundColor: '#f8fafc',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    padding: 12,
+    gap: 6,
   },
+  summaryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  summaryLabel: { fontSize: 12.5, color: '#475569' },
+  summaryValue: { fontSize: 13, fontWeight: '700', color: '#0f172a' },
+  totalDivider: { height: 1, backgroundColor: '#e2e8f0', marginVertical: 4 },
+  totalLabel: { fontSize: 14, fontWeight: '800', color: '#0f172a' },
+  totalValue: { fontSize: 16, fontWeight: '800', color: '#0056A2' },
   primaryButton: {
-    height: 48,
+    marginTop: 14,
     backgroundColor: '#0056A2',
     borderRadius: 12,
+    minHeight: 46,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 7,
-    shadowColor: '#0056A2',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.18,
-    shadowRadius: 8,
-    elevation: 3,
-  },
-  primaryButtonText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#ffffff',
-  },
-  preparedStatusBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#ebf5ff',
-    borderWidth: 1,
-    borderColor: '#bfdbfe',
-    borderRadius: 11,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
     gap: 8,
   },
-  preparedStatusText: {
-    flex: 1,
-    fontSize: 12.5,
-    lineHeight: 17,
-    fontWeight: '700',
-    color: '#004684',
-  },
-  saveDraftButton: {
-    height: 46,
+  primaryButtonText: { color: '#ffffff', fontSize: 14, fontWeight: '700' },
+  secondaryButton: {
+    marginTop: 8,
     backgroundColor: '#ffffff',
-    borderWidth: 1.2,
+    borderWidth: 1,
     borderColor: '#0056A2',
     borderRadius: 12,
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
   },
-  saveDraftButtonText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#0056A2',
-  },
-  draftHintRow: {
+  secondaryButtonText: { color: '#0056A2', fontSize: 13.5, fontWeight: '700' },
+  disabledBtn: { opacity: 0.6 },
+  errorBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    paddingTop: 2,
+    gap: 8,
+    backgroundColor: '#fef2f2',
+    borderWidth: 1,
+    borderColor: '#fecaca',
+    borderRadius: 12,
+    padding: 12,
   },
-  draftHintText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#15803d',
+  errorBannerText: { flex: 1, fontSize: 13, color: '#b91c1c', fontWeight: '600' },
+  successBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#f0fdf4',
+    borderWidth: 1,
+    borderColor: '#bbf7d0',
+    borderRadius: 12,
+    padding: 12,
   },
+  successBannerText: { flex: 1, fontSize: 13, color: '#15803d', fontWeight: '600' },
+  errorText: { fontSize: 12, color: '#dc2626', marginTop: 4 },
+  centerState: { alignItems: 'center', paddingVertical: 18, gap: 8 },
+  stateText: { fontSize: 13, color: '#64748b', textAlign: 'center' },
+  retryBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: '#eff6ff',
+  },
+  retryBtnText: { fontSize: 12.5, fontWeight: '700', color: '#0056A2' },
+  quoteRowCard: {
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 10,
+    backgroundColor: '#f8fafc',
+    gap: 6,
+  },
+  quoteRowTop: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  quoteNumber: { fontSize: 13.5, fontWeight: '800', color: '#0f172a' },
+  quoteVehicle: { fontSize: 12.5, color: '#475569', marginTop: 1 },
+  statusBadge: {
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  statusBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    textTransform: 'capitalize',
+  },
+  quoteMetaRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  quoteAmount: { fontSize: 14, fontWeight: '800', color: '#0056A2' },
+  quoteDate: { fontSize: 11.5, color: '#64748b' },
+  quoteActionsRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
+  smallActionBtn: {
+    backgroundColor: '#eff6ff',
+    borderRadius: 8,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+  },
+  smallActionText: { fontSize: 12, fontWeight: '700', color: '#0056A2' },
+  smallDangerBtn: {
+    backgroundColor: '#fef2f2',
+    borderRadius: 8,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+  },
+  smallDangerText: { fontSize: 12, fontWeight: '700', color: '#dc2626' },
   bottomTabBar: {
-    height: 56,
+    flexDirection: 'row',
     backgroundColor: '#ffffff',
     borderTopWidth: 1,
     borderTopColor: '#e2e8f0',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
+    paddingVertical: 8,
   },
-  tabItem: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 6,
-    gap: 2,
-  },
-  tabLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#64748b',
-  },
-  tabLabelActive: {
-    color: '#0056A2',
-    fontWeight: '700',
-  },
+  tabItem: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
+  tabLabel: { fontSize: 11, fontWeight: '600', color: '#64748b' },
+  tabLabelActive: { color: '#0056A2', fontWeight: '700' },
 });
+
+export default GenerateQuotationScreen;

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  ActivityIndicator,
   StyleSheet,
   Text,
   View,
@@ -10,10 +11,13 @@ import {
   Platform,
   ScrollView,
   Image,
-  SafeAreaView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { NotificationBadgeType, NotificationItem } from './NotificationsScreen';
+import { notificationsService } from '../services/notifications.service';
+import { ApiError } from '../types/api.types';
+import { AppNotification, NotificationPriority } from '../types/domain.types';
+import { VehicleItem } from './VehiclesScreen';
 
 export type MessageTypeOption = 'Service reminder' | 'Other message' | 'System notice';
 export type RecurrenceOption = 'Once' | 'Daily' | 'Weekly' | 'Monthly';
@@ -24,6 +28,7 @@ export type NotificationDraftData = {
   recipient: string;
   channels: string;
   vehicleAssociation: string;
+  vehicleId?: string;
   title: string;
   message: string;
   date: string;
@@ -48,18 +53,26 @@ const CHANNEL_OPTIONS = [
 const RECURRENCE_OPTIONS: RecurrenceOption[] = ['Once', 'Daily', 'Weekly', 'Monthly'];
 const PRIORITY_OPTIONS: PriorityOption[] = ['Low', 'Normal', 'High'];
 
+const getTodayIsoDate = (): string => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
 const DEFAULT_NOTIFICATION_FORM: NotificationDraftData = {
   messageType: 'Service reminder',
-  recipient: 'Kaveesha P.',
-  channels: 'Email + in-app',
-  vehicleAssociation: 'WP ABC-1234 · Toyota Aqua',
-  title: 'Your Toyota Aqua is due for service',
-  message:
-    'A periodic engine service is due at 86,000 km. Book with Perera Auto Works to keep your verified history current.',
-  date: '24 Sep 2026',
-  time: '09:00 AM',
+  recipient: 'Vehicle Owner',
+  channels: 'In-app only',
+  vehicleAssociation: '',
+  vehicleId: undefined,
+  title: '',
+  message: '',
+  date: getTodayIsoDate(),
+  time: '09:00',
   recurrence: 'Once',
-  priority: 'High',
+  priority: 'Normal',
 };
 
 type FormErrors = {
@@ -73,11 +86,12 @@ type FormErrors = {
 type OpenDropdown = 'channels' | 'recurrence' | 'priority' | null;
 
 export type CreateNotificationScreenProps = {
+  vehicles?: VehicleItem[];
   initialDraft?: NotificationDraftData | null;
   onBack: () => void;
   onCancel: () => void;
   onSaveDraft: (draft: NotificationDraftData) => void;
-  onSave: (notification: NotificationItem) => void;
+  onSave: (notification: AppNotification) => void;
   onHomePress: () => void;
   onVehiclesPress: () => void;
   onRecordsPress: () => void;
@@ -85,20 +99,16 @@ export type CreateNotificationScreenProps = {
   onMenuPress?: () => void;
 };
 
-const mapPriorityToBadge = (
-  priority: PriorityOption,
-  messageType: MessageTypeOption
-): NotificationBadgeType => {
-  if (priority === 'High') {
-    return 'High priority';
-  }
-  if (messageType === 'Service reminder') {
-    return 'Reminder';
-  }
-  if (messageType === 'System notice') {
-    return 'Action required';
-  }
-  return 'Verified';
+const mapPriorityToBackend = (priority: PriorityOption): NotificationPriority => {
+  if (priority === 'High') return 'high';
+  if (priority === 'Low') return 'low';
+  return 'medium';
+};
+
+const mapMessageTypeToBackend = (messageType: MessageTypeOption): string => {
+  if (messageType === 'Service reminder') return 'service_reminder';
+  if (messageType === 'System notice') return 'system_notice';
+  return 'general_reminder';
 };
 
 const getChannelPreviewLabel = (channels: string): string => {
@@ -109,6 +119,7 @@ const getChannelPreviewLabel = (channels: string): string => {
 };
 
 export const CreateNotificationScreen: React.FC<CreateNotificationScreenProps> = ({
+  vehicles = [],
   initialDraft,
   onBack,
   onCancel,
@@ -125,8 +136,12 @@ export const CreateNotificationScreen: React.FC<CreateNotificationScreenProps> =
   const [messageType, setMessageType] = useState<MessageTypeOption>(seed.messageType);
   const [recipient, setRecipient] = useState<string>(seed.recipient);
   const [channels, setChannels] = useState<string>(seed.channels);
+  const [selectedVehicleId, setSelectedVehicleId] = useState<string>(
+    seed.vehicleId || vehicles[0]?.id || ''
+  );
   const [vehicleAssociation, setVehicleAssociation] = useState<string>(
-    seed.vehicleAssociation
+    seed.vehicleAssociation ||
+      (vehicles[0] ? `${vehicles[0].registration} · ${vehicles[0].name}` : '')
   );
   const [title, setTitle] = useState<string>(seed.title);
   const [message, setMessage] = useState<string>(seed.message);
@@ -137,11 +152,14 @@ export const CreateNotificationScreen: React.FC<CreateNotificationScreenProps> =
 
   const [openDropdown, setOpenDropdown] = useState<OpenDropdown>(null);
   const [errors, setErrors] = useState<FormErrors>({});
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const clearFieldError = (field: keyof FormErrors) => {
     if (errors[field]) {
       setErrors((prev) => ({ ...prev, [field]: undefined }));
     }
+    if (submitError) setSubmitError(null);
   };
 
   const toggleDropdown = (target: Exclude<OpenDropdown, null>) => {
@@ -155,6 +173,7 @@ export const CreateNotificationScreen: React.FC<CreateNotificationScreenProps> =
       recipient: recipient.trim(),
       channels,
       vehicleAssociation: vehicleAssociation.trim(),
+      vehicleId: selectedVehicleId || undefined,
       title: title.trim(),
       message: message.trim(),
       date: date.trim(),
@@ -164,30 +183,24 @@ export const CreateNotificationScreen: React.FC<CreateNotificationScreenProps> =
     });
   };
 
-  const handleSave = () => {
-    const trimmedRecipient = recipient.trim();
+  const handleSave = async () => {
+    if (submitting) return;
+    setSubmitError(null);
+
     const trimmedTitle = title.trim();
     const trimmedMessage = message.trim();
     const trimmedDate = date.trim();
-    const trimmedTime = time.trim();
-    const trimmedVehicle = vehicleAssociation.trim();
 
     const nextErrors: FormErrors = {};
 
-    if (!trimmedRecipient) {
-      nextErrors.recipient = 'Recipient is required.';
-    }
     if (!trimmedTitle) {
       nextErrors.title = 'Title is required.';
     }
     if (!trimmedMessage) {
       nextErrors.message = 'Message is required.';
     }
-    if (!trimmedDate) {
-      nextErrors.date = 'Schedule date is required.';
-    }
-    if (!trimmedTime) {
-      nextErrors.time = 'Schedule time is required.';
+    if (trimmedDate && Number.isNaN(new Date(trimmedDate).getTime())) {
+      nextErrors.date = 'Use YYYY-MM-DD format for schedule date.';
     }
 
     if (Object.keys(nextErrors).length > 0) {
@@ -196,24 +209,27 @@ export const CreateNotificationScreen: React.FC<CreateNotificationScreenProps> =
     }
 
     setErrors({});
-    const badge = mapPriorityToBadge(priority, messageType);
-    const subtitleParts = [trimmedVehicle, trimmedRecipient].filter(Boolean);
-    const newNotification: NotificationItem = {
-      id: `notif-${Date.now()}`,
-      section: 'today',
-      title: trimmedTitle,
-      subtitle: subtitleParts.join(' · ') || trimmedMessage,
-      badge,
-      timestamp: trimmedTime,
-      icon:
-        priority === 'High'
-          ? 'alert-circle-outline'
-          : messageType === 'Service reminder'
-          ? 'time-outline'
-          : 'notifications-outline',
-    };
-
-    onSave(newNotification);
+    setSubmitting(true);
+    try {
+      const created = await notificationsService.createNotification({
+        vehicleId: selectedVehicleId || undefined,
+        title: trimmedTitle,
+        message: trimmedMessage,
+        type: mapMessageTypeToBackend(messageType),
+        priority: mapPriorityToBackend(priority),
+        reminderDate: trimmedDate || undefined,
+        dueDate: trimmedDate || undefined,
+      });
+      onSave(created);
+    } catch (err) {
+      setSubmitError(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to create notification right now. Please try again.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const hasValidationErrors = Object.values(errors).some(Boolean);
@@ -435,23 +451,39 @@ export const CreateNotificationScreen: React.FC<CreateNotificationScreenProps> =
 
             {/* VEHICLE ASSOCIATION */}
             <View style={styles.formGroupLast}>
-              <Text style={styles.fieldLabel}>VEHICLE ASSOCIATION</Text>
-              <View style={styles.inputWrapper}>
-                <Ionicons
-                  name="car-outline"
-                  size={16}
-                  color="#94a3b8"
-                  style={styles.inputLeftIcon}
-                />
-                <TextInput
-                  style={styles.textInput}
-                  placeholder="e.g. WP ABC-1234 · Toyota Aqua"
-                  placeholderTextColor="#94a3b8"
-                  value={vehicleAssociation}
-                  onChangeText={setVehicleAssociation}
-                  accessibilityLabel="Vehicle Association"
-                />
-              </View>
+              <Text style={styles.fieldLabel}>VEHICLE ASSOCIATION (OPTIONAL)</Text>
+              {vehicles.length > 0 ? (
+                <View style={styles.pillsWrap}>
+                  {vehicles.map((v) => {
+                    const isSelected = selectedVehicleId === v.id;
+                    return (
+                      <Pressable
+                        key={v.id}
+                        style={[styles.typePill, isSelected ? styles.typePillActive : null]}
+                        onPress={() => {
+                          setSelectedVehicleId(isSelected ? '' : v.id);
+                          setVehicleAssociation(
+                            isSelected ? '' : `${v.registration} · ${v.name}`
+                          );
+                        }}
+                      >
+                        <Text
+                          style={[
+                            styles.typePillText,
+                            isSelected ? styles.typePillTextActive : null,
+                          ]}
+                        >
+                          {v.registration} · {v.name}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : (
+                <Text style={{ fontSize: 12.5, color: '#64748b' }}>
+                  No registered vehicles linked yet — this reminder will be saved to your account.
+                </Text>
+              )}
             </View>
           </View>
 
@@ -720,7 +752,7 @@ export const CreateNotificationScreen: React.FC<CreateNotificationScreenProps> =
               </View>
 
               <Text style={styles.previewTitle}>
-                {title.trim() || 'Your Toyota Aqua is due for service'}
+                {title.trim() || 'Reminder title preview'}
               </Text>
 
               {message.trim() ? (
@@ -765,12 +797,13 @@ export const CreateNotificationScreen: React.FC<CreateNotificationScreenProps> =
             </View>
           </View>
 
-          {/* Validation Summary Notice */}
-          {hasValidationErrors ? (
+          {/* Validation / Backend Summary Notice */}
+          {hasValidationErrors || submitError ? (
             <View style={styles.summaryErrorBanner}>
               <Ionicons name="alert-circle-outline" size={16} color="#dc2626" />
               <Text style={styles.summaryErrorText}>
-                Please fill in all required fields highlighted above before saving.
+                {submitError ||
+                  'Please fill in all required fields highlighted above before saving.'}
               </Text>
             </View>
           ) : null}
@@ -780,18 +813,26 @@ export const CreateNotificationScreen: React.FC<CreateNotificationScreenProps> =
             <TouchableOpacity
               style={styles.cancelBottomButton}
               onPress={onCancel}
+              disabled={submitting}
               activeOpacity={0.8}
             >
               <Text style={styles.cancelBottomButtonText}>Cancel</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={styles.saveBottomButton}
+              style={[styles.saveBottomButton, submitting ? { opacity: 0.65 } : null]}
               onPress={handleSave}
+              disabled={submitting}
               activeOpacity={0.85}
             >
-              <Ionicons name="checkmark-circle-outline" size={16} color="#ffffff" />
-              <Text style={styles.saveBottomButtonText}>Save</Text>
+              {submitting ? (
+                <ActivityIndicator size="small" color="#ffffff" />
+              ) : (
+                <>
+                  <Ionicons name="checkmark-circle-outline" size={16} color="#ffffff" />
+                  <Text style={styles.saveBottomButtonText}>Save</Text>
+                </>
+              )}
             </TouchableOpacity>
           </View>
         </ScrollView>

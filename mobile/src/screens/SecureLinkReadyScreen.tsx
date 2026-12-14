@@ -1,22 +1,36 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   StyleSheet,
   Text,
   View,
   TouchableOpacity,
   ScrollView,
   Image,
-  SafeAreaView,
   Share,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { SecureLinkStep1Data } from './SecureLinkRecipientScreen';
 import { SecureLinkStep2Data } from './SecureLinkProtectionScreen';
+import { VehicleItem } from './VehiclesScreen';
+import { sharingService } from '../services/sharing.service';
+import { ApiError } from '../types/api.types';
+import {
+  formatShortDate,
+  formatVehicleRefLabel,
+  ShareLink,
+  ShareLinkCreateResult,
+} from '../types/domain.types';
 
 export interface SecureLinkReadyScreenProps {
+  selectedVehicle?: VehicleItem | null;
+  vehicles?: VehicleItem[];
   step1Data?: SecureLinkStep1Data | null;
   step2Data?: SecureLinkStep2Data | null;
+  existingLink?: ShareLink | null;
+  onShareLinkCreated?: (result: ShareLinkCreateResult) => void;
   onBackPress?: () => void;
   onDonePress?: () => void;
   onNotificationsPress?: () => void;
@@ -27,11 +41,23 @@ export interface SecureLinkReadyScreenProps {
   onHealthPress?: () => void;
 }
 
-const LOCAL_SHARE_LINK = 'autocare.lk/s/AC9-K7Q-26';
+const computeExpiryIso = (expiresIn?: string): string => {
+  const lower = (expiresIn || '').toLowerCase();
+  let hours = 48;
+  if (lower.includes('24')) hours = 24;
+  else if (lower.includes('72')) hours = 72;
+  else if (lower.includes('7')) hours = 24 * 7;
+  else if (lower.includes('30')) hours = 24 * 30;
+  return new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
+};
 
 export const SecureLinkReadyScreen: React.FC<SecureLinkReadyScreenProps> = ({
+  selectedVehicle,
+  vehicles = [],
   step1Data,
   step2Data,
+  existingLink,
+  onShareLinkCreated,
   onBackPress,
   onDonePress,
   onNotificationsPress,
@@ -41,55 +67,158 @@ export const SecureLinkReadyScreen: React.FC<SecureLinkReadyScreenProps> = ({
   onSharingPress,
   onHealthPress,
 }) => {
+  const [shareLink, setShareLink] = useState<ShareLink | null>(existingLink ?? null);
+  const [rawToken, setRawToken] = useState<string | null>(null);
+  const [creating, setCreating] = useState<boolean>(!existingLink);
+  const [revoking, setRevoking] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [linkCopied, setLinkCopied] = useState<boolean>(false);
-  const [revokedLocally, setRevokedLocally] = useState<boolean>(false);
 
-  const recipientName =
-    step1Data?.recipientName || 'N. Fernando · Ceylinco Insurance';
-  const recipientEmail = step1Data?.recipientEmail || 'inspection@ceylinco.lk';
-  const vehicle = step1Data?.vehicle || 'WP ABC-1234 · Toyota Aqua';
-  const selectedRecords =
-    step1Data?.selectedRecords ||
-    '21 Sep service · 15 May service · emissions report';
-
-  const expiresIn = step2Data?.expiresIn || '48 hours';
-  const maxViews = step2Data?.maxViews || '10';
-  const requireViewerName = step2Data?.requireViewerName ?? true;
-  const requireOtp = step2Data?.requireOtp ?? true;
-  const allowDownload = step2Data?.allowDownload ?? false;
-
-  const handleCopyLink = () => {
-    setLinkCopied(true);
+  const resolveVehicleId = (): string | undefined => {
+    if (selectedVehicle?.id) return selectedVehicle.id;
+    if (step1Data?.vehicle) {
+      const found = vehicles.find(
+        (v) =>
+          step1Data.vehicle.includes(v.registration) ||
+          step1Data.vehicle.includes(v.name)
+      );
+      if (found) return found.id;
+    }
+    return vehicles[0]?.id;
   };
 
-  const handleShareLink = async () => {
+  const createBackendLink = useCallback(async () => {
+    const targetVehicleId = resolveVehicleId();
+    if (!targetVehicleId) {
+      setCreating(false);
+      setErrorMsg('Register or select a vehicle before creating a secure share link.');
+      return;
+    }
+    setCreating(true);
+    setErrorMsg(null);
+    try {
+      const parsedMaxViews = step2Data?.maxViews ? Number(step2Data.maxViews) : undefined;
+      const res = await sharingService.createShareLink({
+        vehicleId: targetVehicleId,
+        recipientName: step1Data?.recipientName?.trim() || undefined,
+        recipientEmail: step1Data?.recipientEmail?.trim() || undefined,
+        purpose: step1Data?.selectedRecords?.trim() || 'Vehicle passport verification',
+        permissionLevel: 'selected',
+        allowedSections: ['services', 'documents'],
+        expiresAt: computeExpiryIso(step2Data?.expiresIn),
+        maxViews:
+          parsedMaxViews && Number.isFinite(parsedMaxViews) && parsedMaxViews >= 1
+            ? parsedMaxViews
+            : undefined,
+      });
+      setShareLink(res.shareLink);
+      setRawToken(res.rawToken);
+      onShareLinkCreated?.(res);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to create secure share link right now.'
+      );
+    } finally {
+      setCreating(false);
+    }
+  }, [selectedVehicle?.id, step1Data, step2Data, vehicles]);
+
+  useEffect(() => {
+    if (existingLink) {
+      setShareLink(existingLink);
+      setCreating(false);
+    } else {
+      createBackendLink();
+    }
+  }, [existingLink]);
+
+  const isRevoked = shareLink?.status === 'revoked';
+  const shareUrl = rawToken
+    ? sharingService.buildPublicShareUrl(rawToken)
+    : shareLink
+    ? `Link ID ${shareLink._id} (token shown only at creation)`
+    : '';
+
+  const recipientName =
+    shareLink?.recipientName || step1Data?.recipientName || 'Not specified';
+  const recipientEmail =
+    shareLink?.recipientEmail || step1Data?.recipientEmail || 'Not specified';
+  const vehicleLabel = shareLink
+    ? formatVehicleRefLabel(
+        shareLink.vehicleId,
+        selectedVehicle
+          ? `${selectedVehicle.registration} · ${selectedVehicle.name}`
+          : 'Registered vehicle'
+      )
+    : step1Data?.vehicle || 'Not specified';
+  const selectedRecords =
+    shareLink?.allowedSections?.length
+      ? shareLink.allowedSections.join(', ')
+      : step1Data?.selectedRecords || 'services, documents';
+
+  const maxViews = shareLink?.maxViews ? String(shareLink.maxViews) : 'Unlimited';
+
+  const handleCopyLink = async () => {
+    if (!shareUrl) return;
+    setLinkCopied(true);
     try {
       await Share.share({
-        message: `AutoCare 360 verified vehicle history for ${vehicle}: https://${LOCAL_SHARE_LINK}`,
+        message: `AutoCare 360 verified vehicle history for ${vehicleLabel}: ${shareUrl}`,
       });
     } catch {
-      // Safe no-op if native share sheet is dismissed or unavailable
+      // Safe no-op if native share sheet is dismissed
     }
   };
 
-  const handleRevokeLink = () => {
-    setRevokedLocally(true);
-    setLinkCopied(false);
+  const handleShareLink = async () => {
+    if (!shareUrl) return;
+    try {
+      await Share.share({
+        message: `AutoCare 360 verified vehicle history for ${vehicleLabel}: ${shareUrl}`,
+      });
+    } catch {
+      // Safe no-op if native share sheet is dismissed
+    }
+  };
+
+  const handleRevokeLink = async () => {
+    if (!shareLink?._id || revoking || isRevoked) return;
+    setRevoking(true);
+    setErrorMsg(null);
+    try {
+      const updated = await sharingService.revokeShareLink(shareLink._id);
+      setShareLink(updated);
+      setLinkCopied(false);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to revoke share link. Please try again.'
+      );
+    } finally {
+      setRevoking(false);
+    }
   };
 
   const recipientRows: Array<{ label: string; value: string }> = [
     { label: 'Name / entity', value: recipientName },
     { label: 'Email', value: recipientEmail },
-    { label: 'Vehicle', value: vehicle },
-    { label: 'Records', value: selectedRecords },
+    { label: 'Vehicle', value: vehicleLabel },
+    { label: 'Sections', value: selectedRecords },
   ];
 
   const protectionRows: Array<{ label: string; value: string }> = [
-    { label: 'Expires in', value: expiresIn },
+    {
+      label: 'Permission level',
+      value: shareLink?.permissionLevel || 'selected',
+    },
     { label: 'Maximum views', value: maxViews },
-    { label: 'Viewer name', value: requireViewerName ? 'Required' : 'Optional' },
-    { label: 'OTP verification', value: requireOtp ? 'Required' : 'Off' },
-    { label: 'Downloads', value: allowDownload ? 'Allowed' : 'Blocked' },
+    {
+      label: 'Expires on',
+      value: shareLink?.expiresAt ? formatShortDate(shareLink.expiresAt) : 'Not available',
+    },
   ];
 
   return (
@@ -161,7 +290,27 @@ export const SecureLinkReadyScreen: React.FC<SecureLinkReadyScreenProps> = ({
           </View>
         </View>
 
-        {/* 4. PROMINENT SECURE LINK SUCCESS CARD */}
+        {/* 4. PROMINENT SECURE LINK CARD (WITH LOADING / ERROR) */}
+        {creating ? (
+          <View style={[styles.card, { alignItems: 'center', paddingVertical: 28, gap: 10 }]}>
+            <ActivityIndicator size="large" color="#0056A2" />
+            <Text style={styles.detailLabel}>Creating secure share link on AutoCare 360...</Text>
+          </View>
+        ) : errorMsg && !shareLink ? (
+          <View style={[styles.card, { gap: 10 }]}>
+            <Text style={[styles.cardTitle, { color: '#dc2626' }]}>
+              Could not create share link
+            </Text>
+            <Text style={styles.detailLabel}>{errorMsg}</Text>
+            <TouchableOpacity
+              style={styles.shareButton}
+              onPress={createBackendLink}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.shareButtonText}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
         <LinearGradient
           colors={['#003566', '#004684', '#0056A2']}
           start={{ x: 0, y: 0 }}
@@ -172,21 +321,21 @@ export const SecureLinkReadyScreen: React.FC<SecureLinkReadyScreenProps> = ({
             <View
               style={[
                 styles.createdPill,
-                revokedLocally ? styles.revokedPill : null,
+                isRevoked ? styles.revokedPill : null,
               ]}
             >
               <Ionicons
-                name={revokedLocally ? 'close-circle' : 'checkmark-circle'}
+                name={isRevoked ? 'close-circle' : 'checkmark-circle'}
                 size={13}
-                color={revokedLocally ? '#dc2626' : '#15803d'}
+                color={isRevoked ? '#dc2626' : '#15803d'}
               />
               <Text
                 style={[
                   styles.createdPillText,
-                  revokedLocally ? styles.revokedPillText : null,
+                  isRevoked ? styles.revokedPillText : null,
                 ]}
               >
-                {revokedLocally ? 'Revoked locally' : 'Secure link created'}
+                {isRevoked ? 'Revoked' : 'Secure link active'}
               </Text>
             </View>
 
@@ -197,29 +346,34 @@ export const SecureLinkReadyScreen: React.FC<SecureLinkReadyScreenProps> = ({
 
           <View style={styles.urlBox}>
             <Ionicons name="lock-closed" size={15} color="#bae6fd" />
-            <Text style={styles.urlText}>{LOCAL_SHARE_LINK}</Text>
+            <Text style={styles.urlText} numberOfLines={2}>
+              {shareUrl}
+            </Text>
           </View>
 
-          <TouchableOpacity
-            style={styles.copyButton}
-            onPress={handleCopyLink}
-            activeOpacity={0.85}
-          >
-            <Ionicons
-              name={linkCopied ? 'checkmark-circle' : 'copy-outline'}
-              size={16}
-              color={linkCopied ? '#15803d' : '#004684'}
-            />
-            <Text
-              style={[
-                styles.copyButtonText,
-                linkCopied ? styles.copyButtonTextCopied : null,
-              ]}
+          {rawToken ? (
+            <TouchableOpacity
+              style={styles.copyButton}
+              onPress={handleCopyLink}
+              activeOpacity={0.85}
             >
-              {linkCopied ? 'Link copied' : 'Copy link'}
-            </Text>
-          </TouchableOpacity>
+              <Ionicons
+                name={linkCopied ? 'checkmark-circle' : 'share-outline'}
+                size={16}
+                color={linkCopied ? '#15803d' : '#004684'}
+              />
+              <Text
+                style={[
+                  styles.copyButtonText,
+                  linkCopied ? styles.copyButtonTextCopied : null,
+                ]}
+              >
+                {linkCopied ? 'Shared' : 'Share / Copy link'}
+              </Text>
+            </TouchableOpacity>
+          ) : null}
         </LinearGradient>
+        )}
 
         {/* 5. RECIPIENT SUMMARY CARD */}
         <View style={styles.card}>
@@ -291,35 +445,41 @@ export const SecureLinkReadyScreen: React.FC<SecureLinkReadyScreenProps> = ({
               <Text
                 style={[
                   styles.detailValue,
-                  revokedLocally ? styles.statusRevoked : styles.statusActive,
+                  isRevoked ? styles.statusRevoked : styles.statusActive,
                 ]}
               >
-                {revokedLocally ? 'Revoked locally' : 'Active'}
+                {shareLink ? shareLink.status.toUpperCase() : 'PENDING'}
               </Text>
             </View>
 
             <View style={styles.detailRow}>
               <Text style={styles.detailLabel}>Views used</Text>
-              <Text style={styles.detailValue}>0 / {maxViews}</Text>
+              <Text style={styles.detailValue}>
+                {shareLink?.viewCount ?? 0} / {maxViews}
+              </Text>
             </View>
 
             <View style={styles.detailRow}>
               <Text style={styles.detailLabel}>Expires</Text>
-              <Text style={styles.detailValue}>24 Sep 2026 · 6:00 PM</Text>
+              <Text style={styles.detailValue}>
+                {shareLink?.expiresAt ? formatShortDate(shareLink.expiresAt) : '—'}
+              </Text>
             </View>
           </View>
         </View>
 
         {/* 8. PRIMARY & SECONDARY ACTIONS */}
         <View style={styles.actionsSection}>
-          <TouchableOpacity
-            style={styles.shareButton}
-            onPress={handleShareLink}
-            activeOpacity={0.85}
-          >
-            <Ionicons name="share-outline" size={17} color="#ffffff" />
-            <Text style={styles.shareButtonText}>Share link</Text>
-          </TouchableOpacity>
+          {rawToken ? (
+            <TouchableOpacity
+              style={styles.shareButton}
+              onPress={handleShareLink}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="share-outline" size={17} color="#ffffff" />
+              <Text style={styles.shareButtonText}>Share link</Text>
+            </TouchableOpacity>
+          ) : null}
 
           <TouchableOpacity
             style={styles.doneButton}
@@ -329,20 +489,32 @@ export const SecureLinkReadyScreen: React.FC<SecureLinkReadyScreenProps> = ({
             <Text style={styles.doneButtonText}>Done</Text>
           </TouchableOpacity>
 
-          <TouchableOpacity
-            style={styles.revokeButton}
-            onPress={handleRevokeLink}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="ban-outline" size={16} color="#dc2626" />
-            <Text style={styles.revokeButtonText}>Revoke link</Text>
-          </TouchableOpacity>
+          {shareLink && !isRevoked ? (
+            <TouchableOpacity
+              style={styles.revokeButton}
+              onPress={handleRevokeLink}
+              disabled={revoking}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="ban-outline" size={16} color="#dc2626" />
+              <Text style={styles.revokeButtonText}>
+                {revoking ? 'Revoking...' : 'Revoke link'}
+              </Text>
+            </TouchableOpacity>
+          ) : null}
 
-          {revokedLocally ? (
+          {errorMsg && shareLink ? (
+            <View style={styles.revokedNoticeBox}>
+              <Ionicons name="alert-circle" size={15} color="#b91c1c" />
+              <Text style={styles.revokedNoticeText}>{errorMsg}</Text>
+            </View>
+          ) : null}
+
+          {isRevoked ? (
             <View style={styles.revokedNoticeBox}>
               <Ionicons name="alert-circle" size={15} color="#b91c1c" />
               <Text style={styles.revokedNoticeText}>
-                Link revoked locally — backend not updated.
+                This share link has been revoked on the server.
               </Text>
             </View>
           ) : null}

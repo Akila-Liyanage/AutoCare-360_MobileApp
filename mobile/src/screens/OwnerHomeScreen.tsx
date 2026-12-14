@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   StyleSheet,
   Text,
   View,
@@ -7,10 +8,13 @@ import {
   TouchableOpacity,
   ScrollView,
   Image,
-  SafeAreaView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
+import { vehiclesService } from '../services/vehicles.service';
+import { ApiError } from '../types/api.types';
+import { PublicVehicleSearchResult } from '../types/domain.types';
 
 type OwnerTab = 'home' | 'vehicles' | 'records' | 'profile';
 
@@ -141,15 +145,46 @@ export const OwnerHomeScreen: React.FC<OwnerHomeScreenProps> = ({
   onPressMenu,
 }) => {
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [, setLastInspectedQuery] = useState<string>('');
+  const [searching, setSearching] = useState<boolean>(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchResult, setSearchResult] = useState<PublicVehicleSearchResult | null>(null);
+  const searchInputRef = useRef<React.ComponentRef<typeof TextInput> | null>(null);
 
-  const handleInspect = () => {
+  const handleInspect = async () => {
     const trimmed = searchQuery.trim();
     if (!trimmed) {
+      setSearchError('Enter a registration number or 17-character VIN to verify.');
+      setSearchResult(null);
       return;
     }
+    if (searching) return;
+
     setSearchQuery(trimmed);
-    setLastInspectedQuery(trimmed);
+    setSearching(true);
+    setSearchError(null);
+    setSearchResult(null);
+    try {
+      const result = await vehiclesService.publicSearchVehicle(trimmed);
+      setSearchResult(result);
+    } catch (err) {
+      setSearchError(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to verify vehicle right now. Please try again.'
+      );
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handleVerifyVinPress = () => {
+    if (searchQuery.trim()) {
+      handleInspect();
+    } else {
+      searchInputRef.current?.focus();
+      setSearchError('Enter a chassis/VIN or registration plate above and tap Inspect.');
+    }
+    onPressVerifyVin?.();
   };
 
   return (
@@ -260,11 +295,15 @@ export const OwnerHomeScreen: React.FC<OwnerHomeScreenProps> = ({
               style={styles.searchIcon}
             />
             <TextInput
+              ref={searchInputRef}
               style={styles.searchInput}
               placeholder="Enter Plate, Chassis, or VIN..."
               placeholderTextColor="#94a3b8"
               value={searchQuery}
-              onChangeText={setSearchQuery}
+              onChangeText={(val) => {
+                setSearchQuery(val);
+                if (searchError) setSearchError(null);
+              }}
               autoCapitalize="characters"
               autoCorrect={false}
               returnKeyType="search"
@@ -272,13 +311,94 @@ export const OwnerHomeScreen: React.FC<OwnerHomeScreenProps> = ({
               accessibilityLabel="Vehicle Plate, Chassis, or VIN"
             />
             <TouchableOpacity
-              style={styles.inspectButton}
+              style={[styles.inspectButton, searching ? { opacity: 0.7 } : null]}
               onPress={handleInspect}
+              disabled={searching}
               activeOpacity={0.85}
             >
-              <Text style={styles.inspectButtonText}>Inspect</Text>
+              {searching ? (
+                <ActivityIndicator size="small" color="#ffffff" />
+              ) : (
+                <Text style={styles.inspectButtonText}>Inspect</Text>
+              )}
             </TouchableOpacity>
           </View>
+
+          {searchError ? (
+            <View
+              style={{
+                marginTop: 10,
+                backgroundColor: '#fef2f2',
+                borderWidth: 1,
+                borderColor: '#fecaca',
+                borderRadius: 10,
+                padding: 10,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 8,
+              }}
+            >
+              <Ionicons name="alert-circle-outline" size={16} color="#dc2626" />
+              <Text style={{ flex: 1, fontSize: 12.5, color: '#b91c1c' }}>
+                {searchError}
+              </Text>
+            </View>
+          ) : null}
+
+          {searchResult ? (
+            <View
+              style={{
+                marginTop: 10,
+                backgroundColor: searchResult.matched ? '#f0fdf4' : '#fffbeb',
+                borderWidth: 1,
+                borderColor: searchResult.matched ? '#bbf7d0' : '#fde68a',
+                borderRadius: 12,
+                padding: 12,
+                gap: 4,
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Ionicons
+                    name={searchResult.matched ? 'shield-checkmark' : 'information-circle-outline'}
+                    size={16}
+                    color={searchResult.matched ? '#15803d' : '#b45309'}
+                  />
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      fontWeight: '700',
+                      color: searchResult.matched ? '#15803d' : '#b45309',
+                    }}
+                  >
+                    {searchResult.matched && searchResult.vehicle
+                      ? `${searchResult.vehicle.manufacturer} ${searchResult.vehicle.model} (${searchResult.vehicle.manufacturingYear})`
+                      : 'No matching vehicle found'}
+                  </Text>
+                </View>
+                <TouchableOpacity onPress={() => setSearchResult(null)}>
+                  <Ionicons name="close" size={16} color="#64748b" />
+                </TouchableOpacity>
+              </View>
+              {searchResult.matched && searchResult.vehicle ? (
+                <>
+                  <Text style={{ fontSize: 12.5, color: '#166534' }}>
+                    Plate: {searchResult.vehicle.registrationNumber} ·{' '}
+                    {searchResult.vehicle.fuelType || 'Fuel N/A'} ·{' '}
+                    {searchResult.vehicle.transmission || 'Transmission N/A'}
+                  </Text>
+                  <Text style={{ fontSize: 11.5, color: '#15803d', fontWeight: '600' }}>
+                    {searchResult.vehicle.verificationStatus || 'Registered on AutoCare 360'}
+                  </Text>
+                </>
+              ) : (
+                <Text style={{ fontSize: 12.5, color: '#92400e' }}>
+                  {searchResult.message ||
+                    'No registered vehicle matched this plate or VIN on AutoCare 360.'}
+                </Text>
+              )}
+            </View>
+          ) : null}
 
           {/* Primary & Secondary Hero CTAs */}
           <View style={styles.heroCtaRow}>
@@ -295,7 +415,7 @@ export const OwnerHomeScreen: React.FC<OwnerHomeScreenProps> = ({
 
             <TouchableOpacity
               style={styles.heroSecondaryCta}
-              onPress={() => onPressVerifyVin?.()}
+              onPress={handleVerifyVinPress}
               activeOpacity={0.85}
             >
               <Ionicons name="shield-checkmark-outline" size={15} color="#0056A2" />

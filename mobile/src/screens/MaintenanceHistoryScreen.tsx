@@ -1,5 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
+  RefreshControl,
   StyleSheet,
   Text,
   View,
@@ -8,293 +10,135 @@ import {
   Pressable,
   ScrollView,
   Image,
-  SafeAreaView,
   Platform,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { servicesService } from '../services/services.service';
+import { ApiError } from '../types/api.types';
+import {
+  formatLkr,
+  formatShortDate,
+  formatVehicleRefLabel,
+  ServiceRecord,
+} from '../types/domain.types';
 
 type HistoryFilterTab = 'all' | 'verified' | 'self';
 
-type WorkPerformedItem = {
-  task: string;
-  note: string;
-};
-
-type MaintenanceRecord = {
-  id: string;
-  title: string;
-  detailTitle: string;
-  amount: string;
-  dateAndMileage: string;
-  source: 'verified' | 'self';
-  badgeLabel: 'Verified' | 'Self-Reported';
-  ledgerId: string;
-  certificationLabel: string;
-  garageName: string;
-  garageMeta: string;
-  technician: string;
-  vin: string;
-  workPerformed: WorkPerformedItem[];
-  invoiceNumber: string;
-  paymentMethod: string;
-  invoiceFileName: string;
-  invoiceFileMeta: string;
-};
-
-const MAINTENANCE_RECORDS: MaintenanceRecord[] = [
-  {
-    id: 'mh-1',
-    title: 'Cabin Filter & AC Service',
-    detailTitle: 'Cabin Filter & AC Service Record',
-    amount: 'LKR 12000.00',
-    dateAndMileage: 'Aug 12, 2025 · 34,102 mi',
-    source: 'verified',
-    badgeLabel: 'Verified',
-    ledgerId: '0xf23b486b8882 ... e4a02293',
-    certificationLabel: 'Cryptographically Certified',
-    garageName: 'Apex Tech Service Center',
-    garageMeta: 'Certified Garage Partner #APX-928',
-    technician: 'Technician: Sarah Chen',
-    vin: '5YJ3E1EA1NF204819',
-    workPerformed: [
-      {
-        task: 'Replaced High-Efficiency Cabin Microfilter',
-        note: 'OEM Certified Tesla Part',
-      },
-      {
-        task: 'Full Evaporator Core Disinfection & Flush',
-        note: 'Authorized Service Agent Program',
-      },
-      {
-        task: 'Odometer Audit Points Logged',
-        note: 'Ledger Update Confirmed',
-      },
-    ],
-    invoiceNumber: 'Invoice #INV-2025-0812',
-    paymentMethod: 'Paid via Visa ending 4242',
-    invoiceFileName: 'certified-invoice.pdf',
-    invoiceFileMeta: 'Cryptographic PDF (1.2 MB)',
-  },
-  {
-    id: 'mh-2',
-    title: 'Tesla Safety Check',
-    detailTitle: 'Tesla Safety Check Record',
-    amount: 'LKR 10000.00',
-    dateAndMileage: 'May 04, 2025 · 28,450 mi',
-    source: 'verified',
-    badgeLabel: 'Verified',
-    ledgerId: '0x91c4a07e19b3 ... 77d1904f',
-    certificationLabel: 'Cryptographically Certified',
-    garageName: 'Apex Tech Service Center',
-    garageMeta: 'Certified Garage Partner #APX-928',
-    technician: 'Technician: Nuwan Perera',
-    vin: '5YJ3E1EA1NF204819',
-    workPerformed: [
-      {
-        task: 'High-Voltage Battery & Thermal Loop Inspection',
-        note: 'Diagnostics Passed',
-      },
-      {
-        task: 'Suspension, Steering & ADAS Sensor Check',
-        note: 'Factory Spec Verified',
-      },
-      {
-        task: 'Odometer Audit Points Logged',
-        note: 'Ledger Update Confirmed',
-      },
-    ],
-    invoiceNumber: 'Invoice #INV-2025-0504',
-    paymentMethod: 'Paid via Visa ending 4242',
-    invoiceFileName: 'certified-invoice.pdf',
-    invoiceFileMeta: 'Cryptographic PDF (980 KB)',
-  },
-  {
-    id: 'mh-3',
-    title: 'Brake Calibration & Pads',
-    detailTitle: 'Brake Calibration & Pads Record',
-    amount: 'LKR 45000.00',
-    dateAndMileage: 'Jan 19, 2025 · 22,110 mi',
-    source: 'verified',
-    badgeLabel: 'Verified',
-    ledgerId: '0x4a78de20c519 ... 30b8c612',
-    certificationLabel: 'Cryptographically Certified',
-    garageName: 'Perera Auto Works',
-    garageMeta: 'Certified Garage Partner #PAW-412',
-    technician: 'Technician: Kasun Silva',
-    vin: '5YJ3E1EA1NF204819',
-    workPerformed: [
-      {
-        task: 'Replaced Front & Rear Ceramic Brake Pads',
-        note: 'OEM Certified Parts',
-      },
-      {
-        task: 'Regenerative & Hydraulic Brake Calibration',
-        note: 'Bench Tested',
-      },
-      {
-        task: 'Brake Fluid Moisture Verification',
-        note: 'Ledger Update Confirmed',
-      },
-    ],
-    invoiceNumber: 'Invoice #INV-2025-0119',
-    paymentMethod: 'Paid via Visa ending 4242',
-    invoiceFileName: 'certified-invoice.pdf',
-    invoiceFileMeta: 'Cryptographic PDF (1.4 MB)',
-  },
-  {
-    id: 'mh-4',
-    title: 'Front Motor Coolant Flush',
-    detailTitle: 'Front Motor Coolant Flush Record',
-    amount: 'LKR 32000.00',
-    dateAndMileage: 'Oct 12, 2024 · 14,800 mi',
-    source: 'verified',
-    badgeLabel: 'Verified',
-    ledgerId: '0x7c15fe99a402 ... 91e4a77b',
-    certificationLabel: 'Cryptographically Certified',
-    garageName: 'Apex Tech Service Center',
-    garageMeta: 'Certified Garage Partner #APX-928',
-    technician: 'Technician: Sarah Chen',
-    vin: '5YJ3E1EA1NF204819',
-    workPerformed: [
-      {
-        task: 'Drained & Flushed Front Drive Unit Coolant Loop',
-        note: 'OEM Dielectric Coolant',
-      },
-      {
-        task: 'Thermal Valve Pressure & Leak Test',
-        note: 'Passed 100% Spec',
-      },
-      {
-        task: 'Odometer Audit Points Logged',
-        note: 'Ledger Update Confirmed',
-      },
-    ],
-    invoiceNumber: 'Invoice #INV-2024-1012',
-    paymentMethod: 'Paid via Visa ending 4242',
-    invoiceFileName: 'certified-invoice.pdf',
-    invoiceFileMeta: 'Cryptographic PDF (1.1 MB)',
-  },
-  {
-    id: 'mh-5',
-    title: 'Wiper Blade Replacement',
-    detailTitle: 'Wiper Blade Replacement Record',
-    amount: 'LKR 4500.00',
-    dateAndMileage: 'Sep 02, 2024 · 12,950 mi',
-    source: 'self',
-    badgeLabel: 'Self-Reported',
-    ledgerId: '0x2d80ac41b112 ... 66f9012e',
-    certificationLabel: 'Owner Logged Entry',
-    garageName: 'Owner Self-Reported Entry',
-    garageMeta: 'Logged by Vehicle Owner',
-    technician: 'Recorded by: David Silva',
-    vin: '5YJ3E1EA1NF204819',
-    workPerformed: [
-      {
-        task: 'Installed Front All-Weather Aero Wiper Blades',
-        note: 'Owner Receipt Logged',
-      },
-      {
-        task: 'Refilled Windshield Washer Reservoir',
-        note: 'Self-Reported Note',
-      },
-    ],
-    invoiceNumber: 'Receipt #OWN-2024-0902',
-    paymentMethod: 'Paid via Card ending 4242',
-    invoiceFileName: 'certified-invoice.pdf',
-    invoiceFileMeta: 'Uploaded Receipt PDF (420 KB)',
-  },
-  {
-    id: 'mh-6',
-    title: 'Tire Pressure & Sealant Check',
-    detailTitle: 'Tire Pressure & Sealant Check Record',
-    amount: 'LKR 2200.00',
-    dateAndMileage: 'Jun 15, 2024 · 9,800 mi',
-    source: 'self',
-    badgeLabel: 'Self-Reported',
-    ledgerId: '0x6b11fe03d409 ... 12c7448a',
-    certificationLabel: 'Owner Logged Entry',
-    garageName: 'Owner Self-Reported Entry',
-    garageMeta: 'Logged by Vehicle Owner',
-    technician: 'Recorded by: David Silva',
-    vin: '5YJ3E1EA1NF204819',
-    workPerformed: [
-      {
-        task: 'Checked All 4 Tire Pressures & Tread Depth',
-        note: '42 PSI Balanced',
-      },
-      {
-        task: 'Verified Emergency Tire Repair Kit Expiry',
-        note: 'Self-Reported Note',
-      },
-    ],
-    invoiceNumber: 'Receipt #OWN-2024-0615',
-    paymentMethod: 'Paid via Cash',
-    invoiceFileName: 'certified-invoice.pdf',
-    invoiceFileMeta: 'Uploaded Receipt PDF (310 KB)',
-  },
-];
-
-const FILTER_TABS: Array<{ key: HistoryFilterTab; label: string }> = [
-  { key: 'all', label: 'All Logs (14)' },
-  { key: 'verified', label: 'Verified Garages (12)' },
-  { key: 'self', label: 'Self-Reported (2)' },
-];
-
 export type MaintenanceHistoryScreenProps = {
+  vehicleId?: string;
   onBack: () => void;
+  onAddManualServicePress?: () => void;
   onHomePress: () => void;
   onVehiclesPress: () => void;
   onRecordsPress: () => void;
   onProfilePress: () => void;
   onNotificationsPress?: () => void;
   onMenuPress?: () => void;
+  backLabel?: string;
 };
 
 export const MaintenanceHistoryScreen: React.FC<MaintenanceHistoryScreenProps> = ({
+  vehicleId,
   onBack,
+  onAddManualServicePress,
   onHomePress,
   onVehiclesPress,
   onRecordsPress,
   onProfilePress,
   onNotificationsPress,
   onMenuPress,
+  backLabel = 'Back to Records',
 }) => {
+  const [records, setRecords] = useState<ServiceRecord[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [activeTab, setActiveTab] = useState<HistoryFilterTab>('all');
-  const [selectedRecordId, setSelectedRecordId] = useState<string>(
-    MAINTENANCE_RECORDS[0].id
+  const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
+
+  const loadServices = useCallback(
+    async (isRefresh = false) => {
+      if (isRefresh) setRefreshing(true);
+      else setLoading(true);
+      setErrorMsg(null);
+      try {
+        const list = vehicleId
+          ? await servicesService.getVehicleServices(vehicleId)
+          : await servicesService.getServices();
+        setRecords(list);
+        if (list.length > 0) {
+          setSelectedRecordId((prev) =>
+            prev && list.some((r) => r._id === prev) ? prev : list[0]._id
+          );
+        } else {
+          setSelectedRecordId(null);
+        }
+      } catch (err) {
+        setErrorMsg(
+          err instanceof ApiError
+            ? err.message
+            : 'Unable to load maintenance history right now.'
+        );
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [vehicleId]
   );
+
+  useEffect(() => {
+    loadServices(false);
+  }, [loadServices]);
+
+  const filterTabs = useMemo(() => {
+    const verifiedCount = records.filter(
+      (r) => r.recordSource === 'verified_garage'
+    ).length;
+    const selfCount = records.filter(
+      (r) => r.recordSource !== 'verified_garage'
+    ).length;
+    return [
+      { key: 'all' as HistoryFilterTab, label: `All Logs (${records.length})` },
+      { key: 'verified' as HistoryFilterTab, label: `Verified Garages (${verifiedCount})` },
+      { key: 'self' as HistoryFilterTab, label: `Self-Reported (${selfCount})` },
+    ];
+  }, [records]);
 
   const filteredRecords = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
 
-    return MAINTENANCE_RECORDS.filter((record) => {
-      const matchesTab =
-        activeTab === 'all' || record.source === activeTab;
-      if (!matchesTab) {
-        return false;
-      }
+    return records.filter((record) => {
+      const isVerified = record.recordSource === 'verified_garage';
+      if (activeTab === 'verified' && !isVerified) return false;
+      if (activeTab === 'self' && isVerified) return false;
 
-      if (!query) {
-        return true;
-      }
+      if (!query) return true;
+
+      const garageLabel = (
+        record.garageName ||
+        (record.garageId && typeof record.garageId === 'object'
+          ? record.garageId.workshopName || record.garageId.fullName || ''
+          : '')
+      ).toLowerCase();
+      const vehicleLabel = formatVehicleRefLabel(record.vehicleId).toLowerCase();
 
       return (
-        record.title.toLowerCase().includes(query) ||
-        record.garageName.toLowerCase().includes(query) ||
-        record.invoiceNumber.toLowerCase().includes(query) ||
-        record.ledgerId.toLowerCase().includes(query) ||
-        record.vin.toLowerCase().includes(query)
+        record.serviceType.toLowerCase().includes(query) ||
+        record.workPerformed.toLowerCase().includes(query) ||
+        garageLabel.includes(query) ||
+        (record.invoiceNumber || '').toLowerCase().includes(query) ||
+        vehicleLabel.includes(query)
       );
     });
-  }, [searchQuery, activeTab]);
+  }, [records, searchQuery, activeTab]);
 
   const activeRecord = useMemo(() => {
-    if (filteredRecords.length === 0) {
-      return null;
-    }
+    if (filteredRecords.length === 0) return null;
     return (
-      filteredRecords.find((item) => item.id === selectedRecordId) ??
+      filteredRecords.find((item) => item._id === selectedRecordId) ??
       filteredRecords[0]
     );
   }, [filteredRecords, selectedRecordId]);
@@ -339,6 +183,13 @@ export const MaintenanceHistoryScreen: React.FC<MaintenanceHistoryScreenProps> =
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => loadServices(true)}
+            tintColor="#0056A2"
+          />
+        }
       >
         {/* 2. BACK + SECURITY CHIP + TITLE */}
         <View style={styles.pageHeaderSection}>
@@ -349,7 +200,7 @@ export const MaintenanceHistoryScreen: React.FC<MaintenanceHistoryScreenProps> =
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           >
             <Ionicons name="arrow-back" size={16} color="#0056A2" />
-            <Text style={styles.backButtonText}>Back to Records</Text>
+            <Text style={styles.backButtonText}>{backLabel}</Text>
           </TouchableOpacity>
 
           <View style={styles.blockchainChip}>
@@ -360,6 +211,29 @@ export const MaintenanceHistoryScreen: React.FC<MaintenanceHistoryScreenProps> =
           <Text style={styles.pageTitle}>
             Maintenance &amp; Service Records History
           </Text>
+
+          {onAddManualServicePress ? (
+            <TouchableOpacity
+              style={{
+                marginTop: 10,
+                alignSelf: 'flex-start',
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 6,
+                backgroundColor: '#0056A2',
+                paddingHorizontal: 12,
+                paddingVertical: 8,
+                borderRadius: 10,
+              }}
+              onPress={onAddManualServicePress}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="add-circle-outline" size={15} color="#ffffff" />
+              <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#ffffff' }}>
+                Add Manual Service
+              </Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
 
         {/* 3. TOP SEARCH */}
@@ -398,7 +272,7 @@ export const MaintenanceHistoryScreen: React.FC<MaintenanceHistoryScreenProps> =
           contentContainerStyle={styles.filterTabsRow}
           style={styles.filterTabsScroll}
         >
-          {FILTER_TABS.map((tab) => {
+          {filterTabs.map((tab) => {
             const isSelected = activeTab === tab.key;
             return (
               <Pressable
@@ -422,46 +296,82 @@ export const MaintenanceHistoryScreen: React.FC<MaintenanceHistoryScreenProps> =
           })}
         </ScrollView>
 
-        {/* 5. SERVICE RECORD LIST + EXPANDED DETAIL */}
-        {filteredRecords.length === 0 ? (
+        {/* 5. LOADING / ERROR / SERVICE RECORD LIST + EXPANDED DETAIL */}
+        {loading ? (
+          <View style={styles.emptyCard}>
+            <ActivityIndicator size="large" color="#0056A2" />
+            <Text style={styles.emptySubtitle}>Loading service history...</Text>
+          </View>
+        ) : errorMsg ? (
+          <View style={styles.emptyCard}>
+            <View style={styles.emptyIconCircle}>
+              <Ionicons name="alert-circle-outline" size={26} color="#dc2626" />
+            </View>
+            <Text style={styles.emptyTitle}>Could not load service history</Text>
+            <Text style={styles.emptySubtitle}>{errorMsg}</Text>
+            <TouchableOpacity
+              style={styles.resetButton}
+              onPress={() => loadServices(false)}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.resetButtonText}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : filteredRecords.length === 0 ? (
           <View style={styles.emptyCard}>
             <View style={styles.emptyIconCircle}>
               <Ionicons name="document-text-outline" size={26} color="#0056A2" />
             </View>
-            <Text style={styles.emptyTitle}>No matching service records.</Text>
-            <Text style={styles.emptySubtitle}>
-              Try another keyword or reset to All Logs.
+            <Text style={styles.emptyTitle}>
+              {records.length === 0
+                ? 'No service records yet.'
+                : 'No matching service records.'}
             </Text>
-            <TouchableOpacity
-              style={styles.resetButton}
-              onPress={() => {
-                setSearchQuery('');
-                setActiveTab('all');
-              }}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.resetButtonText}>Reset filters</Text>
-            </TouchableOpacity>
+            <Text style={styles.emptySubtitle}>
+              {records.length === 0
+                ? 'Log a manual maintenance entry or service your vehicle at a verified garage.'
+                : 'Try another keyword or reset to All Logs.'}
+            </Text>
+            {records.length > 0 ? (
+              <TouchableOpacity
+                style={styles.resetButton}
+                onPress={() => {
+                  setSearchQuery('');
+                  setActiveTab('all');
+                }}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.resetButtonText}>Reset filters</Text>
+              </TouchableOpacity>
+            ) : onAddManualServicePress ? (
+              <TouchableOpacity
+                style={styles.resetButton}
+                onPress={onAddManualServicePress}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.resetButtonText}>Add manual service</Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
         ) : (
           <>
             {/* Summary List */}
             <View style={styles.summaryList}>
               {filteredRecords.map((record) => {
-                const isSelected = activeRecord?.id === record.id;
-                const isVerified = record.source === 'verified';
+                const isSelected = activeRecord?._id === record._id;
+                const isVerified = record.recordSource === 'verified_garage';
 
                 return (
                   <Pressable
-                    key={record.id}
+                    key={record._id}
                     style={[
                       styles.summaryCard,
                       isSelected ? styles.summaryCardSelected : null,
                     ]}
-                    onPress={() => setSelectedRecordId(record.id)}
+                    onPress={() => setSelectedRecordId(record._id)}
                   >
                     <View style={styles.summaryTopRow}>
-                      <Text style={styles.summaryTitle}>{record.title}</Text>
+                      <Text style={styles.summaryTitle}>{record.serviceType}</Text>
                       <View
                         style={[
                           styles.badgePill,
@@ -481,14 +391,19 @@ export const MaintenanceHistoryScreen: React.FC<MaintenanceHistoryScreenProps> =
                               : styles.badgePillTextAmber,
                           ]}
                         >
-                          {record.badgeLabel}
+                          {isVerified ? 'Verified' : 'Self-Reported'}
                         </Text>
                       </View>
                     </View>
 
                     <View style={styles.summaryBottomRow}>
-                      <Text style={styles.summaryMeta}>{record.dateAndMileage}</Text>
-                      <Text style={styles.summaryAmount}>{record.amount}</Text>
+                      <Text style={styles.summaryMeta}>
+                        {formatShortDate(record.serviceDate)} ·{' '}
+                        {record.mileage.toLocaleString()} km
+                      </Text>
+                      <Text style={styles.summaryAmount}>
+                        {formatLkr(record.totalCost)}
+                      </Text>
                     </View>
                   </Pressable>
                 );
@@ -496,23 +411,35 @@ export const MaintenanceHistoryScreen: React.FC<MaintenanceHistoryScreenProps> =
             </View>
 
             {/* 6. EXPANDED RECORD DETAIL CARD */}
-            {activeRecord ? (
+            {activeRecord ? (() => {
+              const isVerified = activeRecord.recordSource === 'verified_garage';
+              const garageLabel =
+                activeRecord.garageName ||
+                (activeRecord.garageId && typeof activeRecord.garageId === 'object'
+                  ? activeRecord.garageId.workshopName || activeRecord.garageId.fullName
+                  : undefined) ||
+                (isVerified ? 'Verified Garage Partner' : 'Owner Self-Reported Entry');
+              return (
               <View style={styles.detailCard}>
                 {/* Detail Header */}
                 <View style={styles.detailHeaderBlock}>
                   <View style={styles.certifiedBadge}>
-                    <Ionicons name="shield-checkmark" size={12} color="#15803d" />
+                    <Ionicons
+                      name={isVerified ? 'shield-checkmark' : 'person-outline'}
+                      size={12}
+                      color="#15803d"
+                    />
                     <Text style={styles.certifiedBadgeText}>
-                      {activeRecord.certificationLabel}
+                      {isVerified ? 'Verified Garage Record' : 'Owner Self-Reported'}
                     </Text>
                   </View>
 
-                  <Text style={styles.detailTitle}>{activeRecord.detailTitle}</Text>
+                  <Text style={styles.detailTitle}>{activeRecord.serviceType}</Text>
 
                   <View style={styles.ledgerRow}>
-                    <Text style={styles.ledgerLabel}>Service Ledger ID: </Text>
+                    <Text style={styles.ledgerLabel}>Record ID: </Text>
                     <Text style={styles.ledgerHash} numberOfLines={1}>
-                      {activeRecord.ledgerId}
+                      {activeRecord._id}
                     </Text>
                   </View>
                 </View>
@@ -525,9 +452,15 @@ export const MaintenanceHistoryScreen: React.FC<MaintenanceHistoryScreenProps> =
                     <Ionicons name="construct-outline" size={18} color="#0056A2" />
                   </View>
                   <View style={styles.garageTextCol}>
-                    <Text style={styles.garageName}>{activeRecord.garageName}</Text>
-                    <Text style={styles.garageSub}>{activeRecord.garageMeta}</Text>
-                    <Text style={styles.garageTech}>{activeRecord.technician}</Text>
+                    <Text style={styles.garageName}>{garageLabel}</Text>
+                    <Text style={styles.garageSub}>
+                      {formatVehicleRefLabel(activeRecord.vehicleId)}
+                    </Text>
+                    {activeRecord.technicianName ? (
+                      <Text style={styles.garageTech}>
+                        Technician: {activeRecord.technicianName}
+                      </Text>
+                    ) : null}
                   </View>
                 </View>
 
@@ -539,76 +472,73 @@ export const MaintenanceHistoryScreen: React.FC<MaintenanceHistoryScreenProps> =
                     WORK PERFORMED &amp; PARTS SWAPPED
                   </Text>
 
-                  {activeRecord.workPerformed.map((item, idx) => (
+                  <View style={styles.workRow}>
+                    <View style={styles.workTaskRow}>
+                      <Ionicons
+                        name="checkmark-circle"
+                        size={15}
+                        color="#16a34a"
+                        style={styles.workCheckIcon}
+                      />
+                      <Text style={styles.workTaskText}>
+                        {activeRecord.workPerformed}
+                      </Text>
+                    </View>
+                    <Text style={styles.workNoteText}>
+                      Odometer: {activeRecord.mileage.toLocaleString()} km
+                    </Text>
+                  </View>
+
+                  {(activeRecord.partsReplaced || []).map((part, idx) => (
                     <View
-                      key={`${activeRecord.id}-work-${idx}`}
-                      style={[
-                        styles.workRow,
-                        idx < activeRecord.workPerformed.length - 1
-                          ? styles.workRowBorder
-                          : null,
-                      ]}
+                      key={`${activeRecord._id}-part-${idx}`}
+                      style={[styles.workRow, styles.workRowBorder]}
                     >
                       <View style={styles.workTaskRow}>
                         <Ionicons
-                          name="checkmark-circle"
+                          name="cube-outline"
                           size={15}
-                          color="#16a34a"
+                          color="#0056A2"
                           style={styles.workCheckIcon}
                         />
-                        <Text style={styles.workTaskText}>{item.task}</Text>
+                        <Text style={styles.workTaskText}>{part}</Text>
                       </View>
-                      <Text style={styles.workNoteText}>{item.note}</Text>
+                      <Text style={styles.workNoteText}>Replaced part</Text>
                     </View>
                   ))}
                 </View>
 
                 <View style={styles.divider} />
 
-                {/* 8. BILLING & PAYMENT STATUS */}
+                {/* 8. BILLING & COST BREAKDOWN */}
                 <View style={styles.sectionBlock}>
-                  <Text style={styles.sectionEyebrow}>
-                    BILLING &amp; PAYMENT STATUS
-                  </Text>
+                  <Text style={styles.sectionEyebrow}>COST BREAKDOWN</Text>
 
                   <View style={styles.billingBox}>
                     <View style={styles.billingTopRow}>
                       <Text style={styles.billingAmount}>
-                        {activeRecord.amount} Total
+                        {formatLkr(activeRecord.totalCost)} Total
                       </Text>
                       <View style={styles.paidBadge}>
-                        <Text style={styles.paidBadgeText}>PAID</Text>
+                        <Text style={styles.paidBadgeText}>
+                          {activeRecord.verificationStatus.toUpperCase()}
+                        </Text>
                       </View>
                     </View>
 
                     <Text style={styles.billingInvoice}>
-                      {activeRecord.invoiceNumber}
+                      {activeRecord.invoiceNumber
+                        ? `Invoice #${activeRecord.invoiceNumber}`
+                        : `Labour: ${formatLkr(activeRecord.labourCost)} · Parts: ${formatLkr(activeRecord.partsCost)}`}
                     </Text>
-                    <Text style={styles.billingPayment}>
-                      {activeRecord.paymentMethod}
-                    </Text>
+                    {activeRecord.notes ? (
+                      <Text style={styles.billingPayment}>{activeRecord.notes}</Text>
+                    ) : null}
                   </View>
-                </View>
-
-                <View style={styles.divider} />
-
-                {/* 9. CERTIFIED INVOICE FILE CARD */}
-                <View style={styles.invoiceFileCard}>
-                  <View style={styles.pdfIconBox}>
-                    <Ionicons name="document-text" size={20} color="#dc2626" />
-                  </View>
-                  <View style={styles.pdfTextCol}>
-                    <Text style={styles.pdfFileName}>
-                      {activeRecord.invoiceFileName}
-                    </Text>
-                    <Text style={styles.pdfFileMeta}>
-                      {activeRecord.invoiceFileMeta}
-                    </Text>
-                  </View>
-                  <Ionicons name="shield-checkmark-outline" size={18} color="#0056A2" />
                 </View>
               </View>
-            ) : null}
+              );
+            })() : null}
           </>
         )}
       </ScrollView>
