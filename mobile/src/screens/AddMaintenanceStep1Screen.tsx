@@ -1,19 +1,27 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
+  Image,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
   StyleSheet,
   Text,
-  View,
   TextInput,
   TouchableOpacity,
-  ScrollView,
-  Image,
-  SafeAreaView,
+  View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { DateField } from '../components/ui';
 import {
-  GARAGE_VEHICLE_RECORDS,
+  customerVehicleToGarageRecord,
   GarageVehicleRecord,
 } from './GarageVehicleRecordsScreen';
+import { garageService } from '../services/garage.service';
+import { vehiclesService } from '../services/vehicles.service';
+import { ApiError } from '../types/api.types';
 
 export type MaintenanceStep1Data = {
   vehicleId: string;
@@ -27,12 +35,13 @@ export type MaintenanceStep1Data = {
 };
 
 export interface AddMaintenanceStep1ScreenProps {
+  garageName?: string;
   selectedVehicle?: GarageVehicleRecord | null;
   initialDraft?: MaintenanceStep1Data | null;
   onBackPress?: () => void;
   onNotificationsPress?: () => void;
   onMenuPress?: () => void;
-  onContinuePress?: (data: MaintenanceStep1Data) => void;
+  onContinuePress?: (data: MaintenanceStep1Data, vehicle?: GarageVehicleRecord) => void;
   onSaveDraftPress?: (data: MaintenanceStep1Data) => void;
   onGaragePress?: () => void;
   onVehiclesPress?: () => void;
@@ -40,57 +49,29 @@ export interface AddMaintenanceStep1ScreenProps {
   onBillingPress?: () => void;
 }
 
-type ValidationErrors = Partial<
-  Record<
-    'vehicleLabel' | 'serviceDate' | 'odometer' | 'serviceType' | 'garage' | 'technician',
-    string
-  >
->;
-
-const DEFAULT_ODOMETERS: Record<string, string> = {
-  'veh-wp-abc-1234': '85,240 km',
-  'veh-wp-cbd-5521': '42,100 km',
-  'veh-wp-cde-9080': '112,450 km',
-};
-
 const SERVICE_TYPE_OPTIONS: string[] = [
   'Periodic engine service',
   'Engine Oil & Filter Swap',
-  'Dual Clutch Fluid Replacement',
   'Brake System Inspection & Service',
-  'Spark Plug Configuration',
-  'Full Hybrid Diagnostic Scan',
+  'Transmission & Fluid Service',
+  'Diagnostic Scan & Electronics',
+  'General Repair',
 ];
 
-const TECHNICIAN_OPTIONS: string[] = [
-  'Indika Perera · TEC-2051',
-  'Chamara Silva · TEC-2084',
-  'Nuwan Bandara · TEC-2109',
-];
+const getTodayIso = (): string => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+};
 
-function formatVehicleLabel(vehicle: GarageVehicleRecord): string {
-  return `${vehicle.registration} · ${vehicle.model}`;
-}
-
-function isValidOdometer(raw: string): boolean {
-  const cleaned = raw
-    .trim()
-    .replace(/\s*km$/i, '')
-    .replace(/,/g, '')
-    .trim();
-  if (!cleaned) {
-    return false;
-  }
-  if (!/^\d+(\.\d+)?$/.test(cleaned)) {
-    return false;
-  }
-  const numericValue = Number(cleaned);
-  return Number.isFinite(numericValue) && numericValue > 0;
-}
+const formatVehicleLabel = (v: GarageVehicleRecord): string =>
+  `${v.registration} · ${v.model}`;
 
 export const AddMaintenanceStep1Screen: React.FC<
   AddMaintenanceStep1ScreenProps
 > = ({
+  garageName = '',
   selectedVehicle,
   initialDraft,
   onBackPress,
@@ -103,137 +84,148 @@ export const AddMaintenanceStep1Screen: React.FC<
   onJobsPress,
   onBillingPress,
 }) => {
-  const baseVehicle = selectedVehicle ?? GARAGE_VEHICLE_RECORDS[0];
-  const useDraft =
-    initialDraft != null &&
-    (!selectedVehicle || initialDraft.vehicleId === selectedVehicle.id);
+  const [vehicles, setVehicles] = useState<GarageVehicleRecord[]>(
+    selectedVehicle ? [selectedVehicle] : []
+  );
+  const [loadingVehicles, setLoadingVehicles] = useState<boolean>(true);
+  const [lookupTerm, setLookupTerm] = useState<string>('');
+  const [lookingUp, setLookingUp] = useState<boolean>(false);
+  const [lookupError, setLookupError] = useState<string | null>(null);
 
   const [vehicleId, setVehicleId] = useState<string>(
-    useDraft ? initialDraft.vehicleId : baseVehicle.id
+    initialDraft?.vehicleId || selectedVehicle?.id || ''
   );
   const [vehicleLabel, setVehicleLabel] = useState<string>(
-    useDraft ? initialDraft.vehicleLabel : formatVehicleLabel(baseVehicle)
-  );
-  const [serviceDate, setServiceDate] = useState<string>(
-    useDraft ? initialDraft.serviceDate : '21 Sep 2026'
-  );
-  const [odometer, setOdometer] = useState<string>(
-    useDraft
-      ? initialDraft.odometer
-      : DEFAULT_ODOMETERS[baseVehicle.id] ?? '85,240 km'
-  );
-  const [serviceType, setServiceType] = useState<string>(
-    useDraft ? initialDraft.serviceType : 'Periodic engine service'
-  );
-  const [garage, setGarage] = useState<string>(
-    useDraft ? initialDraft.garage : 'Perera Auto Works'
-  );
-  const [technician, setTechnician] = useState<string>(
-    useDraft ? initialDraft.technician : 'Indika Perera · TEC-2051'
+    initialDraft?.vehicleLabel ||
+      (selectedVehicle ? formatVehicleLabel(selectedVehicle) : '')
   );
   const [owner, setOwner] = useState<string>(
-    useDraft ? initialDraft.owner : baseVehicle.owner || 'Kaveesha P.'
+    initialDraft?.owner || selectedVehicle?.owner || ''
   );
+  const [serviceDate, setServiceDate] = useState<string>(
+    initialDraft?.serviceDate || getTodayIso()
+  );
+  const [odometer, setOdometer] = useState<string>(
+    initialDraft?.odometer ||
+      (typeof selectedVehicle?.currentMileage === 'number'
+        ? String(selectedVehicle.currentMileage)
+        : '')
+  );
+  const [serviceType, setServiceType] = useState<string>(
+    initialDraft?.serviceType || SERVICE_TYPE_OPTIONS[0]
+  );
+  const [garage, setGarage] = useState<string>(
+    initialDraft?.garage || garageName || ''
+  );
+  const [technician, setTechnician] = useState<string>(
+    initialDraft?.technician || ''
+  );
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const [openDropdown, setOpenDropdown] = useState<
-    'vehicle' | 'serviceType' | 'technician' | null
-  >(null);
-  const [errors, setErrors] = useState<ValidationErrors>({});
-  const [draftSaved, setDraftSaved] = useState<boolean>(false);
+  const loadCustomerVehicles = useCallback(async () => {
+    setLoadingVehicles(true);
+    try {
+      const res = await garageService.getCustomerVehicles();
+      const mapped = res.vehicles.map(customerVehicleToGarageRecord);
+      const merged =
+        selectedVehicle && !mapped.some((m) => m.id === selectedVehicle.id)
+          ? [selectedVehicle, ...mapped]
+          : mapped;
+      setVehicles(merged);
+      if (!vehicleId && merged.length > 0) {
+        const first = merged[0];
+        setVehicleId(first.id);
+        setVehicleLabel(formatVehicleLabel(first));
+        setOwner(first.owner);
+        if (!odometer && typeof first.currentMileage === 'number') {
+          setOdometer(String(first.currentMileage));
+        }
+      }
+    } catch {
+      // Lookup input still lets garage find any vehicle directly
+    } finally {
+      setLoadingVehicles(false);
+    }
+  }, [selectedVehicle]);
 
-  const buildPayload = (): MaintenanceStep1Data => ({
+  useEffect(() => {
+    loadCustomerVehicles();
+  }, [loadCustomerVehicles]);
+
+  const selectVehicle = (v: GarageVehicleRecord) => {
+    setVehicleId(v.id);
+    setVehicleLabel(formatVehicleLabel(v));
+    setOwner(v.owner);
+    if (typeof v.currentMileage === 'number') {
+      setOdometer(String(v.currentMileage));
+    }
+    setErrorMsg(null);
+  };
+
+  const handleLookup = async () => {
+    const trimmed = lookupTerm.trim();
+    if (!trimmed) {
+      setLookupError('Enter a plate number or VIN to search.');
+      return;
+    }
+    setLookingUp(true);
+    setLookupError(null);
+    try {
+      const found = await vehiclesService.lookupVehicle(trimmed);
+      if (!found) {
+        setLookupError(`No vehicle matched "${trimmed}".`);
+      } else {
+        const rec = customerVehicleToGarageRecord(found);
+        setVehicles((prev) =>
+          prev.some((p) => p.id === rec.id) ? prev : [rec, ...prev]
+        );
+        selectVehicle(rec);
+      }
+    } catch (err) {
+      setLookupError(
+        err instanceof ApiError ? err.message : 'Vehicle lookup failed.'
+      );
+    } finally {
+      setLookingUp(false);
+    }
+  };
+
+  const buildDraft = (): MaintenanceStep1Data => ({
     vehicleId,
-    vehicleLabel: vehicleLabel.trim(),
+    vehicleLabel,
     serviceDate: serviceDate.trim(),
     odometer: odometer.trim(),
     serviceType: serviceType.trim(),
     garage: garage.trim(),
     technician: technician.trim(),
-    owner: owner.trim() || 'Kaveesha P.',
+    owner: owner.trim(),
   });
 
-  const clearFieldError = (field: keyof ValidationErrors) => {
-    setErrors((prev) => {
-      if (!prev[field]) {
-        return prev;
-      }
-      const next = { ...prev };
-      delete next[field];
-      return next;
-    });
-  };
-
-  const handleSelectVehicle = (record: GarageVehicleRecord) => {
-    setVehicleId(record.id);
-    setVehicleLabel(formatVehicleLabel(record));
-    setOwner(record.owner || 'Kaveesha P.');
-    setOdometer(DEFAULT_ODOMETERS[record.id] ?? '85,240 km');
-    setOpenDropdown(null);
-    setDraftSaved(false);
-    clearFieldError('vehicleLabel');
-    clearFieldError('odometer');
-  };
-
-  const handleSelectServiceType = (option: string) => {
-    setServiceType(option);
-    setOpenDropdown(null);
-    setDraftSaved(false);
-    clearFieldError('serviceType');
-  };
-
-  const handleSelectTechnician = (option: string) => {
-    setTechnician(option);
-    setOpenDropdown(null);
-    setDraftSaved(false);
-    clearFieldError('technician');
-  };
-
-  const validateForm = (): boolean => {
-    const nextErrors: ValidationErrors = {};
-
-    if (!vehicleLabel.trim()) {
-      nextErrors.vehicleLabel = 'Please select a vehicle.';
-    }
-    if (!serviceDate.trim()) {
-      nextErrors.serviceDate = 'Service date is required.';
-    }
-    if (!odometer.trim()) {
-      nextErrors.odometer = 'Odometer reading is required.';
-    } else if (!isValidOdometer(odometer)) {
-      nextErrors.odometer =
-        'Enter a valid numeric odometer reading (e.g. 85,240 km).';
-    }
-    if (!serviceType.trim()) {
-      nextErrors.serviceType = 'Please select a service type.';
-    }
-    if (!garage.trim()) {
-      nextErrors.garage = 'Garage name is required.';
-    }
-    if (!technician.trim()) {
-      nextErrors.technician = 'Please select a technician.';
-    }
-
-    setErrors(nextErrors);
-    return Object.keys(nextErrors).length === 0;
-  };
-
   const handleContinue = () => {
-    setOpenDropdown(null);
-    if (!validateForm()) {
+    setErrorMsg(null);
+    if (!vehicleId) {
+      setErrorMsg('Please select or look up a registered vehicle first.');
       return;
     }
-    onContinuePress?.(buildPayload());
-  };
-
-  const handleSaveDraft = () => {
-    setOpenDropdown(null);
-    setDraftSaved(true);
-    onSaveDraftPress?.(buildPayload());
+    if (!serviceDate.trim() || Number.isNaN(new Date(serviceDate.trim()).getTime())) {
+      setErrorMsg('Please enter a valid service date (YYYY-MM-DD).');
+      return;
+    }
+    const cleanOdo = Number(odometer.replace(/[^\d.]/g, ''));
+    if (!odometer.trim() || !Number.isFinite(cleanOdo) || cleanOdo < 0) {
+      setErrorMsg('Please enter a valid non-negative odometer reading in km.');
+      return;
+    }
+    if (!serviceType.trim()) {
+      setErrorMsg('Please enter or select a service type.');
+      return;
+    }
+    const chosen = vehicles.find((v) => v.id === vehicleId);
+    onContinuePress?.(buildDraft(), chosen);
   };
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* 1. HEADER */}
       <View style={styles.headerBar}>
         <Image
           source={require('../../assets/autocare-logo.png')}
@@ -242,466 +234,178 @@ export const AddMaintenanceStep1Screen: React.FC<
           accessible
           accessibilityLabel="AutoCare 360 Logo"
         />
-
         <View style={styles.headerActions}>
           <TouchableOpacity
             style={styles.headerIconButton}
             onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
           >
             <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
           </TouchableOpacity>
-
           <TouchableOpacity
             style={styles.headerIconButton}
             onPress={() => onMenuPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Menu"
           >
             <Ionicons name="menu-outline" size={24} color="#0f172a" />
           </TouchableOpacity>
         </View>
       </View>
 
-      {/* SCROLLABLE BODY */}
-      <ScrollView
-        style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        {/* 2. BACK + PAGE TITLE */}
-        <TouchableOpacity
-          style={styles.backButton}
-          onPress={() => onBackPress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Back to Vehicle Records"
+        <ScrollView
+          style={styles.scrollView}
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
         >
-          <Ionicons name="chevron-back" size={18} color="#0056A2" />
-          <Text style={styles.backButtonText}>Back</Text>
-        </TouchableOpacity>
+          <TouchableOpacity style={styles.backBtn} onPress={() => onBackPress?.()}>
+            <Ionicons name="chevron-back" size={18} color="#0056A2" />
+            <Text style={styles.backBtnText}>Back</Text>
+          </TouchableOpacity>
 
-        <View style={styles.pageIntro}>
-          <Text style={styles.eyebrow}>BR-03 / NEW VERIFIED ENTRY</Text>
-          <Text style={styles.pageTitle}>Add maintenance record</Text>
-        </View>
-
-        {/* 3. STEP INDICATOR */}
-        <View style={styles.stepSection}>
-          <Text style={styles.stepLabel}>Step 1 of 3 · Vehicle &amp; service</Text>
-          <View style={styles.stepProgressRow}>
-            <View style={[styles.stepSegment, styles.stepSegmentActive]} />
-            <View style={[styles.stepSegment, styles.stepSegmentInactive]} />
-            <View style={[styles.stepSegment, styles.stepSegmentInactive]} />
-          </View>
-        </View>
-
-        {/* 4. VEHICLE & SERVICE CARD */}
-        <View style={styles.formCard}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="car-sport-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Vehicle &amp; service</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          {/* Vehicle Selector */}
-          <View style={styles.fieldGroup}>
-            <Text style={styles.fieldLabel}>Vehicle</Text>
-            <TouchableOpacity
-              style={[
-                styles.selectorBox,
-                errors.vehicleLabel ? styles.inputErrorBorder : null,
-              ]}
-              onPress={() =>
-                setOpenDropdown((prev) =>
-                  prev === 'vehicle' ? null : 'vehicle'
-                )
-              }
-              activeOpacity={0.8}
-              accessibilityLabel="Select vehicle"
-            >
-              <Text style={styles.selectorText} numberOfLines={1}>
-                {vehicleLabel}
-              </Text>
-              <Ionicons
-                name={openDropdown === 'vehicle' ? 'chevron-up' : 'chevron-down'}
-                size={18}
-                color="#64748b"
-              />
-            </TouchableOpacity>
-            {errors.vehicleLabel ? (
-              <Text style={styles.errorText}>{errors.vehicleLabel}</Text>
-            ) : null}
-
-            {openDropdown === 'vehicle' ? (
-              <View style={styles.dropdownMenu}>
-                {GARAGE_VEHICLE_RECORDS.map((record, idx) => {
-                  const label = formatVehicleLabel(record);
-                  const isSelected = record.id === vehicleId;
-                  return (
-                    <TouchableOpacity
-                      key={record.id}
-                      style={[
-                        styles.dropdownOption,
-                        idx < GARAGE_VEHICLE_RECORDS.length - 1
-                          ? styles.dropdownOptionBorder
-                          : null,
-                        isSelected ? styles.dropdownOptionSelected : null,
-                      ]}
-                      onPress={() => handleSelectVehicle(record)}
-                      activeOpacity={0.75}
-                    >
-                      <View style={styles.dropdownOptionTextCol}>
-                        <Text
-                          style={[
-                            styles.dropdownOptionText,
-                            isSelected ? styles.dropdownOptionTextSelected : null,
-                          ]}
-                        >
-                          {label}
-                        </Text>
-                        <Text style={styles.dropdownOptionSubtext}>
-                          Owner · {record.owner}
-                        </Text>
-                      </View>
-                      {isSelected ? (
-                        <Ionicons name="checkmark" size={17} color="#0056A2" />
-                      ) : null}
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            ) : null}
-          </View>
-
-          {/* Service Date */}
-          <View style={styles.fieldGroup}>
-            <Text style={styles.fieldLabel}>Service date</Text>
-            <View
-              style={[
-                styles.inputBox,
-                errors.serviceDate ? styles.inputErrorBorder : null,
-              ]}
-            >
-              <Ionicons
-                name="calendar-outline"
-                size={17}
-                color="#64748b"
-                style={styles.inputIcon}
-              />
-              <TextInput
-                style={styles.textInput}
-                value={serviceDate}
-                onChangeText={(text) => {
-                  setServiceDate(text);
-                  setDraftSaved(false);
-                  clearFieldError('serviceDate');
-                }}
-                placeholder="21 Sep 2026"
-                placeholderTextColor="#94a3b8"
-                accessibilityLabel="Service date"
-              />
-            </View>
-            {errors.serviceDate ? (
-              <Text style={styles.errorText}>{errors.serviceDate}</Text>
-            ) : null}
-          </View>
-
-          {/* Odometer */}
-          <View style={styles.fieldGroup}>
-            <Text style={styles.fieldLabel}>Odometer</Text>
-            <View
-              style={[
-                styles.inputBox,
-                errors.odometer ? styles.inputErrorBorder : null,
-              ]}
-            >
-              <Ionicons
-                name="speedometer-outline"
-                size={17}
-                color="#64748b"
-                style={styles.inputIcon}
-              />
-              <TextInput
-                style={styles.textInput}
-                value={odometer}
-                onChangeText={(text) => {
-                  setOdometer(text);
-                  setDraftSaved(false);
-                  clearFieldError('odometer');
-                }}
-                placeholder="85,240 km"
-                placeholderTextColor="#94a3b8"
-                accessibilityLabel="Odometer"
-              />
-            </View>
-            {errors.odometer ? (
-              <Text style={styles.errorText}>{errors.odometer}</Text>
-            ) : null}
-          </View>
-
-          {/* Service Type Selector */}
-          <View style={styles.fieldGroupLast}>
-            <Text style={styles.fieldLabel}>Service type</Text>
-            <TouchableOpacity
-              style={[
-                styles.selectorBox,
-                errors.serviceType ? styles.inputErrorBorder : null,
-              ]}
-              onPress={() =>
-                setOpenDropdown((prev) =>
-                  prev === 'serviceType' ? null : 'serviceType'
-                )
-              }
-              activeOpacity={0.8}
-              accessibilityLabel="Select service type"
-            >
-              <Text style={styles.selectorText} numberOfLines={1}>
-                {serviceType}
-              </Text>
-              <Ionicons
-                name={
-                  openDropdown === 'serviceType' ? 'chevron-up' : 'chevron-down'
-                }
-                size={18}
-                color="#64748b"
-              />
-            </TouchableOpacity>
-            {errors.serviceType ? (
-              <Text style={styles.errorText}>{errors.serviceType}</Text>
-            ) : null}
-
-            {openDropdown === 'serviceType' ? (
-              <View style={styles.dropdownMenu}>
-                {SERVICE_TYPE_OPTIONS.map((option, idx) => {
-                  const isSelected = option === serviceType;
-                  return (
-                    <TouchableOpacity
-                      key={option}
-                      style={[
-                        styles.dropdownOption,
-                        idx < SERVICE_TYPE_OPTIONS.length - 1
-                          ? styles.dropdownOptionBorder
-                          : null,
-                        isSelected ? styles.dropdownOptionSelected : null,
-                      ]}
-                      onPress={() => handleSelectServiceType(option)}
-                      activeOpacity={0.75}
-                    >
-                      <Text
-                        style={[
-                          styles.dropdownOptionText,
-                          isSelected ? styles.dropdownOptionTextSelected : null,
-                        ]}
-                      >
-                        {option}
-                      </Text>
-                      {isSelected ? (
-                        <Ionicons name="checkmark" size={17} color="#0056A2" />
-                      ) : null}
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            ) : null}
-          </View>
-        </View>
-
-        {/* 5. GARAGE & TECHNICIAN DETAILS CARD */}
-        <View style={styles.formCard}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="construct-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>
-              Garage &amp; technician details
-            </Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          {/* Garage */}
-          <View style={styles.fieldGroup}>
-            <Text style={styles.fieldLabel}>Garage</Text>
-            <View
-              style={[
-                styles.inputBox,
-                errors.garage ? styles.inputErrorBorder : null,
-              ]}
-            >
-              <Ionicons
-                name="business-outline"
-                size={17}
-                color="#64748b"
-                style={styles.inputIcon}
-              />
-              <TextInput
-                style={styles.textInput}
-                value={garage}
-                onChangeText={(text) => {
-                  setGarage(text);
-                  setDraftSaved(false);
-                  clearFieldError('garage');
-                }}
-                placeholder="Perera Auto Works"
-                placeholderTextColor="#94a3b8"
-                accessibilityLabel="Garage"
-              />
-            </View>
-            {errors.garage ? (
-              <Text style={styles.errorText}>{errors.garage}</Text>
-            ) : null}
-          </View>
-
-          {/* Technician Selector */}
-          <View style={styles.fieldGroupLast}>
-            <Text style={styles.fieldLabel}>Technician</Text>
-            <TouchableOpacity
-              style={[
-                styles.selectorBox,
-                errors.technician ? styles.inputErrorBorder : null,
-              ]}
-              onPress={() =>
-                setOpenDropdown((prev) =>
-                  prev === 'technician' ? null : 'technician'
-                )
-              }
-              activeOpacity={0.8}
-              accessibilityLabel="Select technician"
-            >
-              <Text style={styles.selectorText} numberOfLines={1}>
-                {technician}
-              </Text>
-              <Ionicons
-                name={
-                  openDropdown === 'technician' ? 'chevron-up' : 'chevron-down'
-                }
-                size={18}
-                color="#64748b"
-              />
-            </TouchableOpacity>
-            {errors.technician ? (
-              <Text style={styles.errorText}>{errors.technician}</Text>
-            ) : null}
-
-            {openDropdown === 'technician' ? (
-              <View style={styles.dropdownMenu}>
-                {TECHNICIAN_OPTIONS.map((option, idx) => {
-                  const isSelected = option === technician;
-                  return (
-                    <TouchableOpacity
-                      key={option}
-                      style={[
-                        styles.dropdownOption,
-                        idx < TECHNICIAN_OPTIONS.length - 1
-                          ? styles.dropdownOptionBorder
-                          : null,
-                        isSelected ? styles.dropdownOptionSelected : null,
-                      ]}
-                      onPress={() => handleSelectTechnician(option)}
-                      activeOpacity={0.75}
-                    >
-                      <Text
-                        style={[
-                          styles.dropdownOptionText,
-                          isSelected ? styles.dropdownOptionTextSelected : null,
-                        ]}
-                      >
-                        {option}
-                      </Text>
-                      {isSelected ? (
-                        <Ionicons name="checkmark" size={17} color="#0056A2" />
-                      ) : null}
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            ) : null}
-          </View>
-        </View>
-
-        {/* 6. OWNER INFO */}
-        <View style={styles.ownerStrip}>
-          <Ionicons name="person-circle-outline" size={18} color="#0056A2" />
-          <Text style={styles.ownerStripText}>
-            Owner · {owner || 'Kaveesha P.'}
+          <Text style={styles.eyebrow}>STEP 1 OF 3 · VERIFIED SERVICE RECORD</Text>
+          <Text style={styles.title}>Select Vehicle &amp; Service Info</Text>
+          <Text style={styles.subtitle}>
+            Choose a customer vehicle or look up by registration plate / VIN.
           </Text>
-        </View>
 
-        {/* 7. PRIMARY & SECONDARY ACTIONS */}
-        <View style={styles.actionsSection}>
-          <TouchableOpacity
-            style={styles.continueButton}
-            onPress={handleContinue}
-            activeOpacity={0.85}
-          >
-            <Text style={styles.continueButtonText}>
-              Continue to work &amp; costs
-            </Text>
-            <Ionicons name="arrow-forward" size={16} color="#ffffff" />
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.saveDraftButton}
-            onPress={handleSaveDraft}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="bookmark-outline" size={16} color="#0056A2" />
-            <Text style={styles.saveDraftButtonText}>Save draft</Text>
-          </TouchableOpacity>
-
-          {draftSaved ? (
-            <View style={styles.draftHintRow}>
-              <Ionicons name="checkmark-circle" size={14} color="#15803d" />
-              <Text style={styles.draftHintText}>Draft saved locally</Text>
+          <View style={styles.card}>
+            <Text style={styles.label}>Lookup Vehicle by Plate or VIN</Text>
+            <View style={styles.lookupRow}>
+              <TextInput
+                style={[styles.input, { flex: 1 }]}
+                value={lookupTerm}
+                onChangeText={setLookupTerm}
+                placeholder="e.g. CAB-4582"
+                placeholderTextColor="#94a3b8"
+                autoCapitalize="characters"
+                onSubmitEditing={handleLookup}
+              />
+              <TouchableOpacity
+                style={styles.lookupBtn}
+                onPress={handleLookup}
+                disabled={lookingUp}
+              >
+                {lookingUp ? (
+                  <ActivityIndicator size="small" color="#ffffff" />
+                ) : (
+                  <Text style={styles.lookupBtnText}>Lookup</Text>
+                )}
+              </TouchableOpacity>
             </View>
-          ) : null}
-        </View>
-      </ScrollView>
+            {lookupError ? <Text style={styles.errorText}>{lookupError}</Text> : null}
 
-      {/* 8. GARAGE BOTTOM NAVIGATION (JOBS ACTIVE) */}
+            <Text style={styles.label}>Select Customer Vehicle *</Text>
+            {loadingVehicles ? (
+              <ActivityIndicator size="small" color="#0056A2" />
+            ) : vehicles.length === 0 ? (
+              <Text style={styles.helperText}>
+                No linked vehicles yet. Use Lookup above to find any registered vehicle.
+              </Text>
+            ) : (
+              <View style={styles.chipsWrap}>
+                {vehicles.map((v) => {
+                  const active = v.id === vehicleId;
+                  return (
+                    <Pressable
+                      key={v.id}
+                      style={[styles.chip, active ? styles.chipActive : null]}
+                      onPress={() => selectVehicle(v)}
+                    >
+                      <Text
+                        style={[styles.chipText, active ? styles.chipTextActive : null]}
+                      >
+                        {formatVehicleLabel(v)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
+
+            <View style={styles.rowTwo}>
+              <View style={{ flex: 1 }}>
+                <DateField
+                  label="Service Date *"
+                  value={serviceDate}
+                  onChange={setServiceDate}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.label}>Odometer (km) *</Text>
+                <TextInput
+                  style={styles.input}
+                  value={odometer}
+                  onChangeText={setOdometer}
+                  placeholder="45000"
+                  placeholderTextColor="#94a3b8"
+                  keyboardType="numeric"
+                />
+              </View>
+            </View>
+
+            <Text style={styles.label}>Service Type *</Text>
+            <View style={styles.chipsWrap}>
+              {SERVICE_TYPE_OPTIONS.map((opt) => {
+                const active = serviceType === opt;
+                return (
+                  <Pressable
+                    key={opt}
+                    style={[styles.chip, active ? styles.chipActive : null]}
+                    onPress={() => setServiceType(opt)}
+                  >
+                    <Text
+                      style={[styles.chipText, active ? styles.chipTextActive : null]}
+                    >
+                      {opt}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <Text style={styles.label}>Technician Name</Text>
+            <TextInput
+              style={styles.input}
+              value={technician}
+              onChangeText={setTechnician}
+              placeholder="Enter technician name (optional)"
+              placeholderTextColor="#94a3b8"
+            />
+
+            {errorMsg ? <Text style={styles.errorText}>{errorMsg}</Text> : null}
+
+            <View style={styles.actionsRow}>
+              <TouchableOpacity
+                style={styles.draftBtn}
+                onPress={() => onSaveDraftPress?.(buildDraft())}
+              >
+                <Text style={styles.draftBtnText}>Save Draft</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.primaryBtn} onPress={handleContinue}>
+                <Text style={styles.primaryBtnText}>Continue to Step 2</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+
       <View style={styles.bottomTabBar}>
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onGaragePress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Garage"
-        >
-          <Ionicons name="construct-outline" size={20} color="#64748b" />
+        <TouchableOpacity style={styles.tabItem} onPress={() => onGaragePress?.()}>
+          <Ionicons name="home-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Garage</Text>
         </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onVehiclesPress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Vehicles"
-        >
+        <TouchableOpacity style={styles.tabItem} onPress={() => onVehiclesPress?.()}>
           <Ionicons name="car-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Vehicles</Text>
         </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onJobsPress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Jobs"
-        >
-          <Ionicons name="clipboard" size={20} color="#0056A2" />
+        <TouchableOpacity style={styles.tabItem} onPress={() => onJobsPress?.()}>
+          <Ionicons name="construct" size={20} color="#0056A2" />
           <Text style={[styles.tabLabel, styles.tabLabelActive]}>Jobs</Text>
         </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onBillingPress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Billing"
-        >
+        <TouchableOpacity style={styles.tabItem} onPress={() => onBillingPress?.()}>
           <Ionicons name="receipt-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Billing</Text>
         </TouchableOpacity>
@@ -711,10 +415,7 @@ export const AddMaintenanceStep1Screen: React.FC<
 };
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: '#ffffff',
-  },
+  safeArea: { flex: 1, backgroundColor: '#f8fafc' },
   headerBar: {
     height: 58,
     backgroundColor: '#ffffff',
@@ -725,15 +426,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
   },
-  headerLogo: {
-    height: 36,
-    width: 152,
-  },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
+  headerLogo: { height: 36, width: 152 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   headerIconButton: {
     width: 36,
     height: 36,
@@ -743,320 +437,81 @@ const styles = StyleSheet.create({
     borderColor: '#e2e8f0',
     alignItems: 'center',
     justifyContent: 'center',
-    position: 'relative',
   },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
-  },
-  scrollView: {
-    flex: 1,
-    backgroundColor: '#f8fafc',
-  },
-  scrollContent: {
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 24,
-  },
-  backButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 2,
-    paddingVertical: 4,
-    paddingRight: 8,
-    marginBottom: 10,
-  },
-  backButtonText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#0056A2',
-  },
-  pageIntro: {
-    marginBottom: 14,
-  },
-  eyebrow: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    letterSpacing: 0.9,
-    color: '#0056A2',
-    marginBottom: 4,
-  },
-  pageTitle: {
-    fontSize: 24,
-    lineHeight: 30,
-    fontWeight: '800',
-    color: '#0f172a',
-    letterSpacing: -0.3,
-  },
-  stepSection: {
+  scrollView: { flex: 1 },
+  scrollContent: { padding: 16, paddingBottom: 28, gap: 12 },
+  backBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  backBtnText: { fontSize: 13, fontWeight: '600', color: '#0056A2' },
+  eyebrow: { fontSize: 11, fontWeight: '700', color: '#0056A2', letterSpacing: 0.7 },
+  title: { fontSize: 22, fontWeight: '800', color: '#0f172a' },
+  subtitle: { fontSize: 13, color: '#64748b' },
+  card: {
     backgroundColor: '#ffffff',
     borderRadius: 14,
     borderWidth: 1,
     borderColor: '#e2e8f0',
-    padding: 13,
-    marginBottom: 16,
-  },
-  stepLabel: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: '#0f172a',
-    marginBottom: 9,
-  },
-  stepProgressRow: {
-    flexDirection: 'row',
-    gap: 6,
-  },
-  stepSegment: {
-    flex: 1,
-    height: 6,
-    borderRadius: 999,
-  },
-  stepSegmentActive: {
-    backgroundColor: '#0056A2',
-  },
-  stepSegmentInactive: {
-    backgroundColor: '#dbeafe',
-  },
-  formCard: {
-    backgroundColor: '#ffffff',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
     padding: 16,
-    marginBottom: 14,
-    shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.03,
-    shadowRadius: 6,
-    elevation: 1,
-  },
-  cardHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 9,
-  },
-  cardIconBox: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
-    backgroundColor: '#ebf5ff',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  cardTitle: {
-    fontSize: 15.5,
-    fontWeight: '800',
-    color: '#0f172a',
-    flexShrink: 1,
-  },
-  divider: {
-    height: 1,
-    backgroundColor: '#f1f5f9',
-    marginVertical: 13,
-  },
-  fieldGroup: {
-    marginBottom: 13,
-  },
-  fieldGroupLast: {
-    marginBottom: 0,
-  },
-  fieldLabel: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#334155',
-    marginBottom: 6,
-  },
-  selectorBox: {
-    minHeight: 46,
-    backgroundColor: '#f8fafc',
-    borderWidth: 1,
-    borderColor: '#cbd5e1',
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  selectorText: {
-    flex: 1,
-    fontSize: 13.5,
-    fontWeight: '600',
-    color: '#0f172a',
-  },
-  inputBox: {
-    height: 46,
-    backgroundColor: '#f8fafc',
-    borderWidth: 1,
-    borderColor: '#cbd5e1',
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  inputIcon: {
-    marginRight: 8,
-  },
-  textInput: {
-    flex: 1,
-    height: '100%',
-    fontSize: 13.5,
-    fontWeight: '600',
-    color: '#0f172a',
-    padding: 0,
-  },
-  inputErrorBorder: {
-    borderColor: '#dc2626',
-    backgroundColor: '#fef2f2',
-  },
-  errorText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: '#dc2626',
-    marginTop: 5,
-  },
-  dropdownMenu: {
-    marginTop: 6,
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: '#cbd5e1',
-    borderRadius: 10,
-    overflow: 'hidden',
-  },
-  dropdownOption: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 11,
-    paddingHorizontal: 12,
-    gap: 8,
-  },
-  dropdownOptionBorder: {
-    borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
-  },
-  dropdownOptionSelected: {
-    backgroundColor: '#eff6ff',
-  },
-  dropdownOptionTextCol: {
-    flex: 1,
-    minWidth: 0,
-  },
-  dropdownOptionText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#0f172a',
-    flexShrink: 1,
-  },
-  dropdownOptionTextSelected: {
-    color: '#0056A2',
-    fontWeight: '700',
-  },
-  dropdownOptionSubtext: {
-    fontSize: 11.5,
-    color: '#64748b',
-    marginTop: 2,
-  },
-  ownerStrip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#ebf5ff',
-    borderWidth: 1,
-    borderColor: '#bfdbfe',
-    borderRadius: 12,
-    paddingVertical: 11,
-    paddingHorizontal: 13,
-    gap: 8,
-    marginBottom: 18,
-  },
-  ownerStripText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#004684',
-    flexShrink: 1,
-  },
-  actionsSection: {
     gap: 10,
-    marginBottom: 4,
   },
-  continueButton: {
-    height: 48,
-    backgroundColor: '#0056A2',
-    borderRadius: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 7,
-    shadowColor: '#0056A2',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.18,
-    shadowRadius: 8,
-    elevation: 3,
-  },
-  continueButtonText: {
+  label: { fontSize: 12, fontWeight: '600', color: '#334155', marginTop: 2 },
+  helperText: { fontSize: 12.5, color: '#64748b' },
+  input: {
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     fontSize: 14,
-    fontWeight: '700',
-    color: '#ffffff',
+    color: '#0f172a',
   },
-  saveDraftButton: {
-    height: 46,
-    backgroundColor: '#ffffff',
-    borderWidth: 1.2,
-    borderColor: '#0056A2',
-    borderRadius: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
+  lookupRow: { flexDirection: 'row', gap: 8 },
+  lookupBtn: {
+    backgroundColor: '#0056A2',
+    borderRadius: 10,
+    paddingHorizontal: 14,
     justifyContent: 'center',
-    gap: 6,
   },
-  saveDraftButtonText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#0056A2',
+  lookupBtnText: { fontSize: 13, fontWeight: '700', color: '#ffffff' },
+  rowTwo: { flexDirection: 'row', gap: 10 },
+  chipsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    backgroundColor: '#f8fafc',
   },
-  draftHintRow: {
-    flexDirection: 'row',
+  chipActive: { borderColor: '#0056A2', backgroundColor: '#ebf5ff' },
+  chipText: { fontSize: 12, fontWeight: '600', color: '#475569' },
+  chipTextActive: { color: '#0056A2' },
+  errorText: { fontSize: 12.5, color: '#dc2626', fontWeight: '600' },
+  actionsRow: { flexDirection: 'row', gap: 10, marginTop: 8 },
+  draftBtn: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 10,
+    paddingVertical: 12,
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    paddingTop: 2,
   },
-  draftHintText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#15803d',
+  draftBtnText: { fontSize: 13.5, fontWeight: '600', color: '#475569' },
+  primaryBtn: {
+    flex: 2,
+    backgroundColor: '#0056A2',
+    borderRadius: 10,
+    paddingVertical: 12,
+    alignItems: 'center',
   },
+  primaryBtnText: { fontSize: 13.5, fontWeight: '700', color: '#ffffff' },
   bottomTabBar: {
-    height: 56,
+    flexDirection: 'row',
     backgroundColor: '#ffffff',
     borderTopWidth: 1,
     borderTopColor: '#e2e8f0',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
+    paddingVertical: 8,
   },
-  tabItem: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 6,
-    gap: 2,
-  },
-  tabLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#64748b',
-  },
-  tabLabelActive: {
-    color: '#0056A2',
-    fontWeight: '700',
-  },
+  tabItem: { flex: 1, alignItems: 'center', gap: 3 },
+  tabLabel: { fontSize: 11, fontWeight: '600', color: '#64748b' },
+  tabLabelActive: { color: '#0056A2' },
 });

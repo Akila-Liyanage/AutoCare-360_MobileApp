@@ -6,12 +6,16 @@ import {
   TouchableOpacity,
   ScrollView,
   Image,
-  SafeAreaView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { ProtectedViewingStep1Data } from './ProtectedViewingSetupScreen';
 import { ProtectedViewingStep2Data } from './DataVisibilityScreen';
+import {
+  DocumentPreviewData,
+  DocumentPreviewModal,
+} from '../components/DocumentPreviewModal';
 
 export interface ProtectedPassportViewerScreenProps {
   step1Data?: ProtectedViewingStep1Data | null;
@@ -130,9 +134,8 @@ export const ProtectedPassportViewerScreen: React.FC<
   const [confirmed, setConfirmed] = useState<boolean>(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [preparedLocally, setPreparedLocally] = useState<boolean>(false);
-  const [previewMessageDocId, setPreviewMessageDocId] = useState<string | null>(
-    null
-  );
+  const [previewDocument, setPreviewDocument] =
+    useState<DocumentPreviewData | null>(null);
 
   const recipientName =
     step1Data?.recipientName || 'N. Fernando · Ceylinco Insurance';
@@ -183,6 +186,30 @@ export const ProtectedPassportViewerScreen: React.FC<
     if (!visibility.showDocuments) hidden.push('Attached documents');
     return hidden;
   }, [visibility]);
+
+  const handleOpenDocumentPreview = (doc: SampleDocumentRow) => {
+    if (!visibility.showDocuments) {
+      return;
+    }
+
+    const vehicleContext = visibility.showVehicleIdentity
+      ? `${registration} · ${makeModel}`
+      : 'Vehicle identity hidden by owner';
+
+    setPreviewDocument({
+      title: doc.title,
+      documentType: 'Protected passport attachment',
+      date: doc.date,
+      subtitle: vehicleContext,
+      sourceLabel: visibility.maskSensitiveDetails
+        ? 'Protected viewer · Sensitive details masked'
+        : `Protected viewer · ${purpose}`,
+      statusLabel: visibility.maskSensitiveDetails
+        ? 'Masked preview'
+        : 'Protected',
+      isProtectedPreview: true,
+    });
+  };
 
   const handleToggleConfirm = () => {
     const next = !confirmed;
@@ -595,26 +622,15 @@ export const ProtectedPassportViewerScreen: React.FC<
 
                   <TouchableOpacity
                     style={styles.previewButton}
-                    onPress={() => setPreviewMessageDocId(doc.id)}
+                    onPress={() => handleOpenDocumentPreview(doc)}
                     activeOpacity={0.75}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Preview ${doc.title}`}
                   >
                     <Ionicons name="eye-outline" size={14} color="#0056A2" />
                     <Text style={styles.previewButtonText}>Preview</Text>
                   </TouchableOpacity>
                 </View>
-
-                {previewMessageDocId === doc.id ? (
-                  <View style={styles.docNoticeBox}>
-                    <Ionicons
-                      name="information-circle-outline"
-                      size={14}
-                      color="#475569"
-                    />
-                    <Text style={styles.docNoticeText}>
-                      Document preview not connected.
-                    </Text>
-                  </View>
-                ) : null}
 
                 {idx < SAMPLE_DOCUMENTS.length - 1 ? (
                   <View style={styles.rowDivider} />
@@ -785,6 +801,12 @@ export const ProtectedPassportViewerScreen: React.FC<
           <Text style={styles.tabLabel}>Health</Text>
         </TouchableOpacity>
       </View>
+
+      <DocumentPreviewModal
+        visible={visibility.showDocuments && previewDocument !== null}
+        document={previewDocument}
+        onClose={() => setPreviewDocument(null)}
+      />
     </SafeAreaView>
   );
 };

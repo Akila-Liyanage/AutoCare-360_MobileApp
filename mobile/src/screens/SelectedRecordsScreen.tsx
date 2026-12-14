@@ -7,8 +7,8 @@ import {
   TouchableOpacity,
   ScrollView,
   Image,
-  SafeAreaView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { AccessLevelStep1Data } from './AccessLevelScreen';
 
