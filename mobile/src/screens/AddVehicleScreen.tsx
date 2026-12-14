@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  ActivityIndicator,
   StyleSheet,
   Text,
   View,
@@ -10,16 +11,55 @@ import {
   Platform,
   ScrollView,
   Image,
-  SafeAreaView,
+  Linking,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
 import { OwnerProfileData, DEFAULT_OWNER_PROFILE } from './EditProfileScreen';
+import {
+  buildSingleFileFormData,
+  PickedFileAsset,
+  validateImageAsset,
+} from '../utils/media';
 import { VehicleItem } from './VehiclesScreen';
+import { vehiclesService } from '../services/vehicles.service';
+import { ApiError } from '../types/api.types';
+import {
+  FuelType,
+  TransmissionType,
+  VehicleType,
+  vehicleToVehicleItem,
+} from '../types/domain.types';
 
-const CATEGORY_OPTIONS = ['Sedan', 'SUV', 'Hatchback', 'Crossover', 'Coupe', 'Pickup / Van'];
-const FUEL_OPTIONS = ['Petrol', 'Hybrid', 'Diesel', 'Electric', 'Plug-in Hybrid'];
-const TRANSMISSION_OPTIONS = ['Automatic', 'Manual', 'CVT', 'Dual-Clutch'];
-const PHOTO_PRESETS = ['Certified Sedan', 'Certified SUV', 'Certified Hatchback'];
+const CATEGORY_OPTIONS: VehicleType[] = [
+  'Sedan',
+  'SUV',
+  'Hatchback',
+  'Van',
+  'Pickup Truck',
+  'Coupe',
+  'Motorcycle',
+  'Wagon',
+  'Convertible',
+  'Other',
+];
+const FUEL_OPTIONS: FuelType[] = [
+  'Petrol',
+  'Hybrid',
+  'Diesel',
+  'Electric',
+  'Plug-in Hybrid',
+  'Other',
+];
+const TRANSMISSION_OPTIONS: TransmissionType[] = [
+  'Automatic',
+  'Manual',
+  'CVT',
+  'Dual-Clutch',
+  'Other',
+];
+const VIN_REGEX = /^[A-HJ-NPR-Z0-9]{17}$/;
 
 const EXTERIOR_COLORS: Array<{ label: string; hex: string; borderHex?: string }> = [
   { label: 'Deep Metallic Blue', hex: '#1d4ed8' },
@@ -30,6 +70,8 @@ const EXTERIOR_COLORS: Array<{ label: string; hex: string; borderHex?: string }>
 ];
 
 export type AddVehicleScreenProps = {
+  mode?: 'create' | 'edit';
+  initialVehicle?: VehicleItem | null;
   ownerProfile?: OwnerProfileData;
   onBack: () => void;
   onCancel: () => void;
@@ -55,6 +97,8 @@ type FormErrors = {
 type OpenDropdown = 'category' | 'fuel' | 'transmission' | null;
 
 export const AddVehicleScreen: React.FC<AddVehicleScreenProps> = ({
+  mode = 'create',
+  initialVehicle,
   ownerProfile = DEFAULT_OWNER_PROFILE,
   onBack,
   onCancel,
@@ -66,36 +110,147 @@ export const AddVehicleScreen: React.FC<AddVehicleScreenProps> = ({
   onNotificationsPress,
   onMenuPress,
 }) => {
-  // Step 1: Image Uploading Options (frontend-only visual state)
-  const [photoSelected, setPhotoSelected] = useState<boolean>(false);
-  const [selectedPreset, setSelectedPreset] = useState<string | null>(null);
+  const isEditMode = mode === 'edit' && Boolean(initialVehicle?.id);
 
   // Step 2: Core Vehicle Specifications
-  const [make, setMake] = useState<string>('');
-  const [model, setModel] = useState<string>('');
-  const [year, setYear] = useState<string>('');
-  const [category, setCategory] = useState<string>('Sedan');
-  const [fuelType, setFuelType] = useState<string>('Petrol');
-  const [transmission, setTransmission] = useState<string>('Automatic');
-  const [exteriorColor, setExteriorColor] = useState<string>('Deep Metallic Blue');
+  const [make, setMake] = useState<string>(initialVehicle?.make || '');
+  const [model, setModel] = useState<string>(initialVehicle?.model || '');
+  const [year, setYear] = useState<string>(initialVehicle?.year || '');
+  const [category, setCategory] = useState<VehicleType>(
+    (CATEGORY_OPTIONS.includes(initialVehicle?.category as VehicleType)
+      ? (initialVehicle?.category as VehicleType)
+      : 'Sedan')
+  );
+  const [fuelType, setFuelType] = useState<FuelType>(
+    (FUEL_OPTIONS.includes(initialVehicle?.fuel as FuelType)
+      ? (initialVehicle?.fuel as FuelType)
+      : 'Petrol')
+  );
+  const [transmission, setTransmission] = useState<TransmissionType>(
+    (TRANSMISSION_OPTIONS.includes(initialVehicle?.transmission as TransmissionType)
+      ? (initialVehicle?.transmission as TransmissionType)
+      : 'Automatic')
+  );
+  const [exteriorColor, setExteriorColor] = useState<string>(
+    initialVehicle?.color || 'Deep Metallic Blue'
+  );
   const [openDropdown, setOpenDropdown] = useState<OpenDropdown>(null);
 
   // Vehicle Identification & Mileage
-  const [registration, setRegistration] = useState<string>('');
-  const [vin, setVin] = useState<string>('');
-  const [engineNumber, setEngineNumber] = useState<string>('');
-  const [mileage, setMileage] = useState<string>('');
+  const [registration, setRegistration] = useState<string>(
+    initialVehicle?.registration || ''
+  );
+  const [vin, setVin] = useState<string>(initialVehicle?.vin || '');
+  const [engineNumber, setEngineNumber] = useState<string>(
+    initialVehicle?.engineNumber || ''
+  );
+  const [mileage, setMileage] = useState<string>(initialVehicle?.mileage || '');
+  const [selectedPhoto, setSelectedPhoto] = useState<PickedFileAsset | null>(null);
+  const [uploadedImageUrl, setUploadedImageUrl] = useState<string | undefined>(
+    undefined
+  );
+  const [photoUploading, setPhotoUploading] = useState<boolean>(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [photoSuccess, setPhotoSuccess] = useState<string | null>(null);
+  const [photoSettingsNeeded, setPhotoSettingsNeeded] = useState<boolean>(false);
 
-  // Step 5: Registered Ownership Credentials
-  const [ownerName, setOwnerName] = useState<string>(ownerProfile.fullName);
-  const [ownerPhone, setOwnerPhone] = useState<string>(ownerProfile.phone);
-  const [ownerEmail, setOwnerEmail] = useState<string>(ownerProfile.email);
+  const handlePickVehiclePhoto = async (source: 'gallery' | 'camera') => {
+    if (photoUploading) return;
+    setPhotoError(null);
+    setPhotoSuccess(null);
+    setPhotoSettingsNeeded(false);
+
+    const perm =
+      source === 'camera'
+        ? await ImagePicker.requestCameraPermissionsAsync()
+        : await ImagePicker.requestMediaLibraryPermissionsAsync();
+
+    if (!perm.granted) {
+      setPhotoSettingsNeeded(perm.canAskAgain === false);
+      setPhotoError(
+        source === 'camera'
+          ? 'Camera permission is required to photograph your vehicle.'
+          : 'Photo library permission is required to choose a vehicle photo.'
+      );
+      return;
+    }
+
+    const res =
+      source === 'camera'
+        ? await ImagePicker.launchCameraAsync({
+            mediaTypes: ['images'],
+            allowsEditing: true,
+            aspect: [16, 10],
+            quality: 0.85,
+          })
+        : await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ['images'],
+            allowsEditing: true,
+            aspect: [16, 10],
+            quality: 0.85,
+          });
+
+    if (res.canceled || !res.assets?.[0]) return;
+    const raw = res.assets[0];
+    const check = validateImageAsset({
+      uri: raw.uri,
+      fileName: raw.fileName,
+      mimeType: raw.mimeType,
+      fileSize: raw.fileSize,
+    });
+    if (!check.valid) {
+      setPhotoError(check.message);
+      return;
+    }
+
+    setSelectedPhoto(check.normalized);
+    setPhotoUploading(true);
+    try {
+      const formData = buildSingleFileFormData('image', check.normalized);
+      if (isEditMode && initialVehicle?.id) {
+        const up = await vehiclesService.updateVehiclePhoto(
+          initialVehicle.id,
+          formData
+        );
+        setUploadedImageUrl(up.imageUrl || undefined);
+        setPhotoSuccess('Vehicle photo uploaded and saved.');
+      } else {
+        const up = await vehiclesService.uploadVehicleImage(formData);
+        setUploadedImageUrl(up.imageUrl || undefined);
+        setPhotoSuccess('Vehicle photo uploaded. Complete the form to save.');
+      }
+    } catch (err) {
+      setPhotoError(
+        err instanceof ApiError
+          ? err.message
+          : 'Photo upload failed. Your form details are preserved — retry or continue without a photo.'
+      );
+    } finally {
+      setPhotoUploading(false);
+    }
+  };
+
+  // Step 5: Registered Ownership Credentials (display from authenticated profile)
+  const [ownerName, setOwnerName] = useState<string>(
+    initialVehicle?.ownerName || ownerProfile.fullName
+  );
+  const [ownerPhone, setOwnerPhone] = useState<string>(
+    initialVehicle?.ownerPhone || ownerProfile.phone
+  );
+  const [ownerEmail, setOwnerEmail] = useState<string>(
+    initialVehicle?.ownerEmail || ownerProfile.email
+  );
 
   const [errors, setErrors] = useState<FormErrors>({});
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const clearFieldError = (field: keyof FormErrors) => {
     if (errors[field]) {
       setErrors((prev) => ({ ...prev, [field]: undefined }));
+    }
+    if (submitError) {
+      setSubmitError(null);
     }
   };
 
@@ -103,19 +258,21 @@ export const AddVehicleScreen: React.FC<AddVehicleScreenProps> = ({
     setOpenDropdown((prev) => (prev === target ? null : target));
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
+    if (submitting) return;
+    setSubmitError(null);
+
     const trimmedMake = make.trim();
     const trimmedModel = model.trim();
     const trimmedYear = year.trim();
-    const trimmedReg = registration.trim();
-    const trimmedVin = vin.trim();
+    const trimmedReg = registration.trim().toUpperCase();
+    const trimmedVin = vin.trim().toUpperCase();
     const trimmedEngine = engineNumber.trim();
     const trimmedMileage = mileage.trim();
     const trimmedOwnerName = ownerName.trim();
-    const trimmedOwnerPhone = ownerPhone.trim();
-    const trimmedOwnerEmail = ownerEmail.trim();
 
     const nextErrors: FormErrors = {};
+    const maxYear = new Date().getFullYear() + 1;
 
     if (!trimmedMake) {
       nextErrors.make = 'Manufacturer / Make is required.';
@@ -125,14 +282,23 @@ export const AddVehicleScreen: React.FC<AddVehicleScreenProps> = ({
     }
     if (!trimmedYear) {
       nextErrors.year = 'Manufacturing Year is required.';
-    } else if (!/^\d{4}$/.test(trimmedYear)) {
-      nextErrors.year = 'Manufacturing Year must be a valid 4-digit year.';
+    } else if (
+      !/^\d{4}$/.test(trimmedYear) ||
+      Number(trimmedYear) < 1900 ||
+      Number(trimmedYear) > maxYear
+    ) {
+      nextErrors.year = `Manufacturing Year must be between 1900 and ${maxYear}.`;
     }
     if (!trimmedReg) {
       nextErrors.registration = 'Registration Number is required.';
     }
-    if (!trimmedVin) {
-      nextErrors.vin = 'Chassis / VIN Number is required.';
+    if (!isEditMode) {
+      if (!trimmedVin) {
+        nextErrors.vin = 'Chassis / VIN Number is required.';
+      } else if (!VIN_REGEX.test(trimmedVin)) {
+        nextErrors.vin =
+          'VIN must be 17 alphanumeric characters (excluding I, O, Q).';
+      }
     }
     if (trimmedMileage && !/^\d+$/.test(trimmedMileage)) {
       nextErrors.mileage = 'Current Mileage must be numeric.';
@@ -147,28 +313,50 @@ export const AddVehicleScreen: React.FC<AddVehicleScreenProps> = ({
     }
 
     setErrors({});
-    const newVehicle: VehicleItem = {
-      id: `veh-${Date.now()}`,
-      name: `${trimmedMake} ${trimmedModel}`,
-      registration: trimmedReg.toUpperCase(),
-      year: trimmedYear,
-      fuel: fuelType,
-      status: 'VERIFIED',
-      passportStatus: 'ACTIVE',
-      make: trimmedMake,
-      model: trimmedModel,
-      category,
-      transmission,
-      color: exteriorColor,
-      vin: trimmedVin.toUpperCase(),
-      engineNumber: trimmedEngine ? trimmedEngine.toUpperCase() : undefined,
-      mileage: trimmedMileage || undefined,
-      ownerName: trimmedOwnerName,
-      ownerPhone: trimmedOwnerPhone || undefined,
-      ownerEmail: trimmedOwnerEmail || undefined,
-    };
+    setSubmitting(true);
+    try {
+      const savedBackendVehicle = isEditMode && initialVehicle?.id
+        ? await vehiclesService.updateVehicle(initialVehicle.id, {
+            registrationNumber: trimmedReg,
+            engineNumber: trimmedEngine || undefined,
+            vehicleType: category,
+            manufacturer: trimmedMake,
+            model: trimmedModel,
+            manufacturingYear: Number(trimmedYear),
+            currentMileage: trimmedMileage ? Number(trimmedMileage) : 0,
+            fuelType,
+            transmission,
+            color: exteriorColor || undefined,
+            ...(uploadedImageUrl ? { imageUrl: uploadedImageUrl } : {}),
+          })
+        : await vehiclesService.createVehicle({
+            registrationNumber: trimmedReg,
+            vin: trimmedVin,
+            engineNumber: trimmedEngine || undefined,
+            vehicleType: category,
+            manufacturer: trimmedMake,
+            model: trimmedModel,
+            manufacturingYear: Number(trimmedYear),
+            currentMileage: trimmedMileage ? Number(trimmedMileage) : 0,
+            fuelType,
+            transmission,
+            color: exteriorColor || undefined,
+            ...(uploadedImageUrl ? { imageUrl: uploadedImageUrl } : {}),
+          });
 
-    onSave(newVehicle);
+      const mapped = vehicleToVehicleItem(savedBackendVehicle);
+      onSave(mapped);
+    } catch (err) {
+      setSubmitError(
+        err instanceof ApiError
+          ? err.message
+          : isEditMode
+          ? 'Unable to update vehicle right now. Please try again.'
+          : 'Unable to register vehicle right now. Please try again.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const hasValidationErrors = Object.values(errors).some(Boolean);
@@ -234,83 +422,143 @@ export const AddVehicleScreen: React.FC<AddVehicleScreenProps> = ({
               <Text style={styles.digitalVehicleBadgeText}>Digital Vehicle</Text>
             </View>
 
-            <Text style={styles.pageTitle}>Add New Vehicle To Digital Passport</Text>
+            <Text style={styles.pageTitle}>
+              {isEditMode
+                ? 'Edit Vehicle Details'
+                : 'Add New Vehicle To Digital Passport'}
+            </Text>
             <Text style={styles.pageSubtitle}>
-              Complete your vehicle specifications, identification numbers, and verified ownership credentials below.
+              {isEditMode
+                ? 'Update your vehicle specifications and current odometer reading. VIN cannot be changed after registration.'
+                : 'Complete your vehicle specifications, 17-character VIN, and registration plate to create a digital passport.'}
             </Text>
           </View>
 
-          {/* STEP 1 CARD: IMAGE UPLOADING OPTIONS */}
+          {/* STEP 1 CARD: REAL VEHICLE PHOTO UPLOAD */}
           <View style={styles.card}>
             <View style={styles.stepHeaderRow}>
               <View style={styles.stepBadge}>
                 <Text style={styles.stepBadgeText}>1</Text>
               </View>
               <View style={styles.stepHeaderTextCol}>
-                <Text style={styles.cardTitle}>Image Uploading Options</Text>
+                <Text style={styles.cardTitle}>Vehicle Photo</Text>
                 <Text style={styles.cardSubtitle}>
-                  Upload Your Vehicle&apos;s Photo Or Choose From Certified High-Res Vehicle Presets.
+                  Upload a JPG, PNG, or WEBP photo (up to 5 MB) for your digital vehicle passport.
                 </Text>
               </View>
             </View>
 
-            <TouchableOpacity
-              style={[
-                styles.uploadZone,
-                photoSelected ? styles.uploadZoneSelected : null,
-              ]}
-              onPress={() => {
-                setPhotoSelected((prev) => !prev);
-                setSelectedPreset(null);
-              }}
-              activeOpacity={0.8}
-            >
-              <View style={styles.uploadIconCircle}>
-                <Ionicons
-                  name={photoSelected ? 'checkmark-circle' : 'cloud-upload-outline'}
-                  size={26}
-                  color={photoSelected ? '#16a34a' : '#0056A2'}
-                />
-              </View>
-              <Text style={styles.uploadTitle}>
-                {photoSelected ? 'Vehicle Photo Ready (Preview)' : 'Upload Vehicle Photo'}
-              </Text>
-              <Text style={styles.uploadHelper}>Include front view &amp; license plate</Text>
-            </TouchableOpacity>
+            <View style={styles.divider} />
 
-            <Text style={styles.presetLabel}>Certified High-Res Presets</Text>
-            <View style={styles.presetRow}>
-              {PHOTO_PRESETS.map((preset) => {
-                const isActive = selectedPreset === preset;
-                return (
-                  <Pressable
-                    key={preset}
-                    style={[
-                      styles.presetChip,
-                      isActive ? styles.presetChipActive : null,
-                    ]}
-                    onPress={() => {
-                      setSelectedPreset(isActive ? null : preset);
-                      setPhotoSelected(false);
-                    }}
-                  >
-                    <Ionicons
-                      name="car-sport-outline"
-                      size={13}
-                      color={isActive ? '#0056A2' : '#64748b'}
-                    />
-                    <Text
-                      style={[
-                        styles.presetChipText,
-                        isActive ? styles.presetChipTextActive : null,
-                      ]}
-                    >
-                      {preset}
+            {selectedPhoto ? (
+              <View style={{ marginBottom: 10 }}>
+                <Image
+                  source={{ uri: selectedPhoto.uri }}
+                  style={{
+                    width: '100%',
+                    height: 168,
+                    borderRadius: 12,
+                    backgroundColor: '#f1f5f9',
+                  }}
+                  resizeMode="cover"
+                />
+                <TouchableOpacity
+                  style={{
+                    alignSelf: 'flex-end',
+                    marginTop: 6,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 4,
+                  }}
+                  onPress={() => {
+                    setSelectedPhoto(null);
+                    setUploadedImageUrl(undefined);
+                    setPhotoSuccess(null);
+                    setPhotoError(null);
+                  }}
+                >
+                  <Ionicons name="trash-outline" size={14} color="#dc2626" />
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#dc2626' }}>
+                    Remove photo
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
+
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <TouchableOpacity
+                style={{
+                  flex: 1,
+                  minHeight: 42,
+                  borderRadius: 10,
+                  backgroundColor: '#eff6ff',
+                  borderWidth: 1,
+                  borderColor: '#bfdbfe',
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  opacity: photoUploading ? 0.6 : 1,
+                }}
+                disabled={photoUploading}
+                onPress={() => handlePickVehiclePhoto('gallery')}
+              >
+                {photoUploading ? (
+                  <ActivityIndicator size="small" color="#0056A2" />
+                ) : (
+                  <>
+                    <Ionicons name="images-outline" size={16} color="#0056A2" />
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: '#0056A2' }}>
+                      Gallery
                     </Text>
-                  </Pressable>
-                );
-              })}
+                  </>
+                )}
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={{
+                  flex: 1,
+                  minHeight: 42,
+                  borderRadius: 10,
+                  backgroundColor: '#f8fafc',
+                  borderWidth: 1,
+                  borderColor: '#cbd5e1',
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  opacity: photoUploading ? 0.6 : 1,
+                }}
+                disabled={photoUploading}
+                onPress={() => handlePickVehiclePhoto('camera')}
+              >
+                <Ionicons name="camera-outline" size={16} color="#0056A2" />
+                <Text style={{ fontSize: 13, fontWeight: '700', color: '#0056A2' }}>
+                  Camera
+                </Text>
+              </TouchableOpacity>
             </View>
+
+            {photoSuccess ? (
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#15803d', marginTop: 8 }}>
+                {photoSuccess}
+              </Text>
+            ) : null}
+
+            {photoError ? (
+              <View style={{ marginTop: 8, gap: 4 }}>
+                <Text style={{ fontSize: 12, fontWeight: '600', color: '#dc2626' }}>
+                  {photoError}
+                </Text>
+                {photoSettingsNeeded ? (
+                  <TouchableOpacity onPress={() => Linking.openSettings()}>
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: '#0056A2' }}>
+                      Open Device Settings
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            ) : null}
           </View>
 
           {/* STEP 2 CARD: CORE VEHICLE SPECIFICATIONS */}
@@ -674,12 +922,14 @@ export const AddVehicleScreen: React.FC<AddVehicleScreenProps> = ({
               >
                 <Ionicons name="barcode-outline" size={16} color="#94a3b8" style={styles.inputLeftIcon} />
                 <TextInput
-                  style={styles.textInput}
+                  style={[styles.textInput, isEditMode ? { color: '#64748b' } : null]}
                   placeholder="e.g. JTDKN3DU0F0123456"
                   placeholderTextColor="#94a3b8"
                   value={vin}
+                  editable={!isEditMode}
+                  maxLength={17}
                   onChangeText={(val) => {
-                    setVin(val);
+                    setVin(val.toUpperCase());
                     clearFieldError('vin');
                   }}
                   autoCapitalize="characters"
@@ -830,11 +1080,12 @@ export const AddVehicleScreen: React.FC<AddVehicleScreenProps> = ({
           </View>
 
           {/* Form Error Summary Notice */}
-          {hasValidationErrors ? (
+          {hasValidationErrors || submitError ? (
             <View style={styles.summaryErrorBanner}>
               <Ionicons name="alert-circle-outline" size={16} color="#dc2626" />
               <Text style={styles.summaryErrorText}>
-                Please review the highlighted required fields above before saving.
+                {submitError ||
+                  'Please review the highlighted required fields above before saving.'}
               </Text>
             </View>
           ) : null}
@@ -842,17 +1093,31 @@ export const AddVehicleScreen: React.FC<AddVehicleScreenProps> = ({
           {/* ACTION BUTTONS */}
           <View style={styles.actionsContainer}>
             <TouchableOpacity
-              style={styles.primaryButton}
+              style={[styles.primaryButton, submitting ? { opacity: 0.65 } : null]}
               onPress={handleSave}
+              disabled={submitting}
               activeOpacity={0.85}
             >
-              <Ionicons name="add-circle-outline" size={17} color="#ffffff" />
-              <Text style={styles.primaryButtonText}>Save Vehicle</Text>
+              {submitting ? (
+                <ActivityIndicator size="small" color="#ffffff" />
+              ) : (
+                <>
+                  <Ionicons
+                    name={isEditMode ? 'checkmark-circle-outline' : 'add-circle-outline'}
+                    size={17}
+                    color="#ffffff"
+                  />
+                  <Text style={styles.primaryButtonText}>
+                    {isEditMode ? 'Update Vehicle' : 'Save Vehicle'}
+                  </Text>
+                </>
+              )}
             </TouchableOpacity>
 
             <TouchableOpacity
               style={styles.secondaryButton}
               onPress={onCancel}
+              disabled={submitting}
               activeOpacity={0.8}
             >
               <Text style={styles.secondaryButtonText}>Cancel</Text>

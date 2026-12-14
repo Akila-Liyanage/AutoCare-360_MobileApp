@@ -1,36 +1,50 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
+  Image,
+  KeyboardAvoidingView,
+  Linking,
+  Platform,
+  ScrollView,
   StyleSheet,
   Text,
-  View,
   TextInput,
   TouchableOpacity,
-  ScrollView,
-  Image,
-  SafeAreaView,
+  View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
+import * as DocumentPicker from 'expo-document-picker';
 import { MaintenanceStep1Data } from './AddMaintenanceStep1Screen';
 import {
   formatLkr,
   MaintenanceStep2Data,
   parseCostAmount,
 } from './AddMaintenanceStep2Screen';
+import { servicesService } from '../services/services.service';
+import { ApiError } from '../types/api.types';
+import { ServiceRecord } from '../types/domain.types';
+import {
+  buildServiceUploadFormData,
+  formatFileSize,
+  isImageFileNameOrMime,
+  MAX_SERVICE_UPLOAD_FILES,
+  PickedFileAsset,
+  validateServiceAttachmentAsset,
+} from '../utils/media';
 
 export type MaintenanceStep3Data = {
-  invoiceAttached: boolean;
-  inspectionAttached: boolean;
-  ownerAuthorizationConfirmed: boolean;
+  invoiceNumber: string;
   notes: string;
+  confirmedAccuracy: boolean;
 };
 
 export type PreparedMaintenanceRecord = {
   step1: MaintenanceStep1Data;
   step2: MaintenanceStep2Data;
   step3: MaintenanceStep3Data;
-  formattedLabour: string;
-  formattedParts: string;
-  formattedTotal: string;
+  createdRecord?: ServiceRecord;
   preparedAt: string;
 };
 
@@ -43,6 +57,7 @@ export interface AddMaintenanceStep3ScreenProps {
   onNotificationsPress?: () => void;
   onMenuPress?: () => void;
   onPrepareRecordPress?: (record: PreparedMaintenanceRecord) => void;
+  onRecordCreated?: (created: ServiceRecord) => void;
   onSaveDraftPress?: (data: MaintenanceStep3Data) => void;
   onGaragePress?: () => void;
   onVehiclesPress?: () => void;
@@ -50,162 +65,225 @@ export interface AddMaintenanceStep3ScreenProps {
   onBillingPress?: () => void;
 }
 
-type ValidationErrors = Partial<
-  Record<'drafts' | 'ownerAuthorizationConfirmed', string>
->;
-
 export const AddMaintenanceStep3Screen: React.FC<
   AddMaintenanceStep3ScreenProps
 > = ({
   step1Data,
   step2Data,
   initialDraft,
-  vehicleLabel = 'WP ABC-1234 · Toyota Aqua',
+  vehicleLabel,
   onBackPress,
   onNotificationsPress,
   onMenuPress,
   onPrepareRecordPress,
+  onRecordCreated,
   onSaveDraftPress,
   onGaragePress,
   onVehiclesPress,
   onJobsPress,
   onBillingPress,
 }) => {
-  const [invoiceAttached, setInvoiceAttached] = useState<boolean>(
-    initialDraft?.invoiceAttached ?? false
+  const [invoiceNumber, setInvoiceNumber] = useState<string>(
+    initialDraft?.invoiceNumber ?? ''
   );
-  const [inspectionAttached, setInspectionAttached] = useState<boolean>(
-    initialDraft?.inspectionAttached ?? false
-  );
-  const [ownerAuthorizationConfirmed, setOwnerAuthorizationConfirmed] =
-    useState<boolean>(initialDraft?.ownerAuthorizationConfirmed ?? false);
   const [notes, setNotes] = useState<string>(initialDraft?.notes ?? '');
+  const [confirmedAccuracy, setConfirmedAccuracy] = useState<boolean>(
+    initialDraft?.confirmedAccuracy ?? false
+  );
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [createdRecord, setCreatedRecord] = useState<ServiceRecord | null>(null);
+  const [attachments, setAttachments] = useState<
+    Array<{ id: string; fieldName: 'invoice' | 'photos'; asset: PickedFileAsset }>
+  >([]);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [attachmentSettingsNeeded, setAttachmentSettingsNeeded] =
+    useState<boolean>(false);
 
-  const [errors, setErrors] = useState<ValidationErrors>({});
-  const [draftSaved, setDraftSaved] = useState<boolean>(false);
-  const [recordPrepared, setRecordPrepared] = useState<boolean>(false);
-
-  const displayVehicleLabel = step1Data?.vehicleLabel || vehicleLabel;
-
-  const costSummary = useMemo(() => {
-    const labourNum = step2Data ? parseCostAmount(step2Data.labourCost) : null;
-    const partsNum = step2Data ? parseCostAmount(step2Data.partsCost) : null;
-
-    const formattedLabour =
-      labourNum !== null
-        ? formatLkr(labourNum)
-        : step2Data?.labourCost || '—';
-    const formattedParts =
-      partsNum !== null
-        ? formatLkr(partsNum)
-        : step2Data?.partsCost || '—';
-    const formattedTotal =
-      labourNum !== null && partsNum !== null
-        ? formatLkr(labourNum + partsNum)
-        : '—';
-
-    return {
-      formattedLabour,
-      formattedParts,
-      formattedTotal,
-    };
-  }, [step2Data]);
-
-  const buildStep3Payload = (): MaintenanceStep3Data => ({
-    invoiceAttached,
-    inspectionAttached,
-    ownerAuthorizationConfirmed,
-    notes: notes.trim(),
-  });
-
-  const handleToggleInvoice = (nextValue: boolean) => {
-    setInvoiceAttached(nextValue);
-    setDraftSaved(false);
-    setRecordPrepared(false);
-  };
-
-  const handleToggleInspection = (nextValue: boolean) => {
-    setInspectionAttached(nextValue);
-    setDraftSaved(false);
-    setRecordPrepared(false);
-  };
-
-  const handleToggleAuthorization = () => {
-    const nextValue = !ownerAuthorizationConfirmed;
-    setOwnerAuthorizationConfirmed(nextValue);
-    setDraftSaved(false);
-    setRecordPrepared(false);
-    if (nextValue) {
-      setErrors((prev) => {
-        if (!prev.ownerAuthorizationConfirmed) return prev;
-        const next = { ...prev };
-        delete next.ownerAuthorizationConfirmed;
-        return next;
-      });
+  const handleAddPhotoAttachment = async () => {
+    if (attachments.length >= MAX_SERVICE_UPLOAD_FILES) {
+      setAttachmentError(`Maximum ${MAX_SERVICE_UPLOAD_FILES} attachments per service record.`);
+      return;
     }
-  };
+    setAttachmentError(null);
+    setAttachmentSettingsNeeded(false);
 
-  const handlePrepareRecord = () => {
-    const nextErrors: ValidationErrors = {};
-
-    if (!step1Data || !step2Data) {
-      nextErrors.drafts =
-        'Step 1 and Step 2 details are required before preparing this record.';
-    }
-    if (!ownerAuthorizationConfirmed) {
-      nextErrors.ownerAuthorizationConfirmed =
-        'Please confirm that the vehicle owner has reviewed and approved this maintenance entry.';
-    }
-
-    setErrors(nextErrors);
-    if (Object.keys(nextErrors).length > 0 || !step1Data || !step2Data) {
-      setRecordPrepared(false);
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      setAttachmentSettingsNeeded(perm.canAskAgain === false);
+      setAttachmentError('Photo library permission is required to attach service photos.');
       return;
     }
 
-    const step3Payload = buildStep3Payload();
-    const preparedRecord: PreparedMaintenanceRecord = {
-      step1: step1Data,
-      step2: step2Data,
-      step3: step3Payload,
-      formattedLabour: costSummary.formattedLabour,
-      formattedParts: costSummary.formattedParts,
-      formattedTotal: costSummary.formattedTotal,
-      preparedAt: new Date().toISOString(),
-    };
-
-    setRecordPrepared(true);
-    setDraftSaved(false);
-    onPrepareRecordPress?.(preparedRecord);
-  };
-
-  const handleSaveDraft = () => {
-    setDraftSaved(true);
-    onSaveDraftPress?.(buildStep3Payload());
-  };
-
-  const handleBack = () => {
-    onBackPress?.({
-      invoiceAttached,
-      inspectionAttached,
-      ownerAuthorizationConfirmed,
-      notes,
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      quality: 0.85,
     });
+    if (res.canceled || !res.assets?.[0]) return;
+    const raw = res.assets[0];
+    const check = validateServiceAttachmentAsset({
+      uri: raw.uri,
+      fileName: raw.fileName,
+      mimeType: raw.mimeType,
+      fileSize: raw.fileSize,
+    });
+    if (!check.valid) {
+      setAttachmentError(check.message);
+      return;
+    }
+    setAttachments((prev) => [
+      ...prev,
+      {
+        id: `${Date.now()}-${prev.length}`,
+        fieldName: 'photos',
+        asset: check.normalized,
+      },
+    ]);
   };
 
-  const step1Rows: Array<{ label: string; value: string }> = [
-    { label: 'Vehicle', value: step1Data?.vehicleLabel || displayVehicleLabel },
-    { label: 'Service date', value: step1Data?.serviceDate || '—' },
-    { label: 'Odometer', value: step1Data?.odometer || '—' },
-    { label: 'Service type', value: step1Data?.serviceType || '—' },
-    { label: 'Garage', value: step1Data?.garage || '—' },
-    { label: 'Technician', value: step1Data?.technician || '—' },
-    { label: 'Owner', value: step1Data?.owner || '—' },
-  ];
+  const handleAddDocumentAttachment = async () => {
+    if (attachments.length >= MAX_SERVICE_UPLOAD_FILES) {
+      setAttachmentError(`Maximum ${MAX_SERVICE_UPLOAD_FILES} attachments per service record.`);
+      return;
+    }
+    setAttachmentError(null);
+    setAttachmentSettingsNeeded(false);
+
+    const res = await DocumentPicker.getDocumentAsync({
+      type: ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'],
+      copyToCacheDirectory: true,
+      multiple: false,
+    });
+    if (res.canceled || !res.assets?.[0]) return;
+    const raw = res.assets[0];
+    const check = validateServiceAttachmentAsset({
+      uri: raw.uri,
+      fileName: raw.name,
+      mimeType: raw.mimeType,
+      fileSize: raw.size,
+    });
+    if (!check.valid) {
+      setAttachmentError(check.message);
+      return;
+    }
+    setAttachments((prev) => [
+      ...prev,
+      {
+        id: `${Date.now()}-${prev.length}`,
+        fieldName: check.normalized.mimeType === 'application/pdf' ? 'invoice' : 'photos',
+        asset: check.normalized,
+      },
+    ]);
+  };
+
+  const handleRemoveAttachment = (id: string) => {
+    setAttachments((prev) => prev.filter((item) => item.id !== id));
+    setAttachmentError(null);
+  };
+
+  const labourAmount = useMemo(
+    () => (step2Data ? parseCostAmount(step2Data.labourCost) ?? 0 : 0),
+    [step2Data]
+  );
+  const partsAmount = useMemo(
+    () => (step2Data ? parseCostAmount(step2Data.partsCost) ?? 0 : 0),
+    [step2Data]
+  );
+  const totalAmount = labourAmount + partsAmount;
+
+  const buildDraft = (): MaintenanceStep3Data => ({
+    invoiceNumber: invoiceNumber.trim(),
+    notes: notes.trim(),
+    confirmedAccuracy,
+  });
+
+  const handleSubmit = async () => {
+    if (submitting || createdRecord) return;
+    setErrorMsg(null);
+
+    if (!step1Data?.vehicleId) {
+      setErrorMsg('Missing selected vehicle from Step 1. Go back and select a vehicle.');
+      return;
+    }
+    if (!step2Data?.workPerformed?.trim()) {
+      setErrorMsg('Missing work performed details from Step 2.');
+      return;
+    }
+    if (!confirmedAccuracy) {
+      setErrorMsg('Please confirm the accuracy of this verified garage service record.');
+      return;
+    }
+
+    const numericMileage = Number(step1Data.odometer.replace(/[^\d.]/g, ''));
+    if (!Number.isFinite(numericMileage) || numericMileage < 0) {
+      setErrorMsg('Invalid odometer reading from Step 1.');
+      return;
+    }
+
+    const partsList = step2Data.partsReplaced
+      ? step2Data.partsReplaced
+          .split(/[·,]/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+
+    setSubmitting(true);
+    try {
+      let uploadedInvoiceUrl: string | undefined;
+      let uploadedPhotoUrls: string[] | undefined;
+
+      if (attachments.length > 0) {
+        const formData = buildServiceUploadFormData(
+          attachments.map((a) => ({ fieldName: a.fieldName, asset: a.asset }))
+        );
+        const uploadRes = await servicesService.uploadServiceMedia(formData);
+        if (uploadRes.invoiceUrl) {
+          uploadedInvoiceUrl = uploadRes.invoiceUrl;
+        }
+        if (uploadRes.photoUrls && uploadRes.photoUrls.length > 0) {
+          uploadedPhotoUrls = uploadRes.photoUrls;
+        }
+      }
+
+      const saved = await servicesService.createServiceRecord({
+        vehicleId: step1Data.vehicleId,
+        serviceDate: step1Data.serviceDate,
+        mileage: numericMileage,
+        serviceType: step1Data.serviceType,
+        workPerformed: step2Data.workPerformed,
+        partsReplaced: partsList.length > 0 ? partsList : undefined,
+        labourCost: labourAmount,
+        partsCost: partsAmount,
+        totalCost: totalAmount,
+        technicianName: step1Data.technician || undefined,
+        invoiceNumber: invoiceNumber.trim() || undefined,
+        invoiceUrl: uploadedInvoiceUrl,
+        serviceImages: uploadedPhotoUrls,
+        notes: notes.trim() || undefined,
+      });
+
+      setCreatedRecord(saved);
+      onPrepareRecordPress?.({
+        step1: step1Data,
+        step2: step2Data,
+        step3: buildDraft(),
+        createdRecord: saved,
+        preparedAt: new Date().toISOString(),
+      });
+      onRecordCreated?.(saved);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to publish verified service record right now.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* 1. HEADER */}
       <View style={styles.headerBar}>
         <Image
           source={require('../../assets/autocare-logo.png')}
@@ -214,402 +292,251 @@ export const AddMaintenanceStep3Screen: React.FC<
           accessible
           accessibilityLabel="AutoCare 360 Logo"
         />
-
         <View style={styles.headerActions}>
           <TouchableOpacity
             style={styles.headerIconButton}
             onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
           >
             <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
           </TouchableOpacity>
-
           <TouchableOpacity
             style={styles.headerIconButton}
             onPress={() => onMenuPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Menu"
           >
             <Ionicons name="menu-outline" size={24} color="#0f172a" />
           </TouchableOpacity>
         </View>
       </View>
 
-      {/* SCROLLABLE BODY */}
-      <ScrollView
-        style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        {/* 2. BACK + PAGE INTRO */}
-        <TouchableOpacity
-          style={styles.backButton}
-          onPress={handleBack}
-          activeOpacity={0.7}
-          accessibilityLabel="Back to Step 2"
+        <ScrollView
+          style={styles.scrollView}
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
         >
-          <Ionicons name="chevron-back" size={18} color="#0056A2" />
-          <Text style={styles.backButtonText}>Back</Text>
-        </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.backBtn}
+            onPress={() => onBackPress?.(buildDraft())}
+          >
+            <Ionicons name="chevron-back" size={18} color="#0056A2" />
+            <Text style={styles.backBtnText}>Back to Step 2</Text>
+          </TouchableOpacity>
 
-        <View style={styles.pageIntro}>
-          <Text style={styles.eyebrow}>ADD MAINTENANCE RECORD</Text>
-          <Text style={styles.pageTitle}>Documents &amp; review</Text>
-          <View style={styles.vehicleSubtitleRow}>
-            <Ionicons name="car-sport-outline" size={14} color="#0056A2" />
-            <Text style={styles.vehicleSubtitleText} numberOfLines={1}>
-              {displayVehicleLabel}
-            </Text>
-          </View>
-        </View>
-
-        {/* 3. STEP INDICATOR */}
-        <View style={styles.stepSection}>
-          <Text style={styles.stepLabel}>
-            Step 3 of 3 · Documents &amp; review
+          <Text style={styles.eyebrow}>STEP 3 OF 3 · REVIEW &amp; PUBLISH</Text>
+          <Text style={styles.title}>Confirm Verified Service Record</Text>
+          <Text style={styles.subtitle}>
+            {vehicleLabel || step1Data?.vehicleLabel || 'Selected vehicle'}
           </Text>
-          <View style={styles.stepProgressRow}>
-            <View style={[styles.stepSegment, styles.stepSegmentActive]} />
-            <View style={[styles.stepSegment, styles.stepSegmentActive]} />
-            <View style={[styles.stepSegment, styles.stepSegmentActive]} />
-          </View>
-        </View>
 
-        {/* 4. DOCUMENTS CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="document-attach-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Documents</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          {/* Row 1: Invoice / bill */}
-          <View style={styles.docRow}>
-            <View style={styles.docInfoCol}>
-              <Text style={styles.docTitle}>Invoice / bill</Text>
-              {invoiceAttached ? (
-                <View style={styles.attachedMetaRow}>
-                  <Ionicons name="document-text" size={14} color="#15803d" />
-                  <Text style={styles.attachedFileName} numberOfLines={1}>
-                    invoice-0921.pdf
-                  </Text>
-                  <View style={styles.attachedPill}>
-                    <Text style={styles.attachedPillText}>Attached</Text>
-                  </View>
-                </View>
-              ) : (
-                <Text style={styles.docSubtext}>PDF, JPG or PNG</Text>
-              )}
-            </View>
-
-            {invoiceAttached ? (
-              <TouchableOpacity
-                style={styles.removeButton}
-                onPress={() => handleToggleInvoice(false)}
-                activeOpacity={0.75}
-                accessibilityLabel="Remove invoice attachment"
-              >
-                <Text style={styles.removeButtonText}>Remove</Text>
-              </TouchableOpacity>
-            ) : (
-              <TouchableOpacity
-                style={styles.uploadButton}
-                onPress={() => handleToggleInvoice(true)}
-                activeOpacity={0.8}
-                accessibilityLabel="Upload invoice or bill"
-              >
-                <Ionicons name="cloud-upload-outline" size={14} color="#0056A2" />
-                <Text style={styles.uploadButtonText}>Upload</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-
-          <View style={styles.rowDivider} />
-
-          {/* Row 2: Inspection / diagnostic report */}
-          <View style={styles.docRow}>
-            <View style={styles.docInfoCol}>
-              <Text style={styles.docTitle}>
-                Inspection / diagnostic report
-              </Text>
-              {inspectionAttached ? (
-                <View style={styles.attachedMetaRow}>
-                  <Ionicons name="document-text" size={14} color="#15803d" />
-                  <Text style={styles.attachedFileName} numberOfLines={1}>
-                    inspection-report.pdf
-                  </Text>
-                  <View style={styles.attachedPill}>
-                    <Text style={styles.attachedPillText}>Attached</Text>
-                  </View>
-                </View>
-              ) : (
-                <Text style={styles.docSubtext}>
-                  Optional supporting document
-                </Text>
-              )}
-            </View>
-
-            {inspectionAttached ? (
-              <TouchableOpacity
-                style={styles.removeButton}
-                onPress={() => handleToggleInspection(false)}
-                activeOpacity={0.75}
-                accessibilityLabel="Remove inspection report attachment"
-              >
-                <Text style={styles.removeButtonText}>Remove</Text>
-              </TouchableOpacity>
-            ) : (
-              <TouchableOpacity
-                style={styles.uploadButton}
-                onPress={() => handleToggleInspection(true)}
-                activeOpacity={0.8}
-                accessibilityLabel="Upload inspection or diagnostic report"
-              >
-                <Ionicons name="cloud-upload-outline" size={14} color="#0056A2" />
-                <Text style={styles.uploadButtonText}>Upload</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-        </View>
-
-        {/* 5. REVIEW RECORD CARD (STEP 1 + STEP 2 SUMMARY) */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="reader-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Review record</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          {/* Step 1 Summary */}
-          <View style={styles.summaryList}>
-            {step1Rows.map((row) => (
-              <View key={row.label} style={styles.summaryRow}>
-                <Text style={styles.summaryLabel}>{row.label}</Text>
-                <Text style={styles.summaryValue}>{row.value}</Text>
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Record Summary</Text>
+            {[
+              { label: 'Vehicle', value: step1Data?.vehicleLabel || 'Not selected' },
+              { label: 'Service Type', value: step1Data?.serviceType || '—' },
+              { label: 'Service Date', value: step1Data?.serviceDate || '—' },
+              { label: 'Odometer', value: step1Data ? `${step1Data.odometer} km` : '—' },
+              { label: 'Technician', value: step1Data?.technician || 'Not specified' },
+              { label: 'Labour Cost', value: formatLkr(labourAmount) },
+              { label: 'Parts Cost', value: formatLkr(partsAmount) },
+              { label: 'Total Cost', value: formatLkr(totalAmount) },
+            ].map((row) => (
+              <View key={row.label} style={styles.kvRow}>
+                <Text style={styles.kvLabel}>{row.label}</Text>
+                <Text style={styles.kvVal}>{row.value}</Text>
               </View>
             ))}
           </View>
 
-          <View style={styles.sectionDivider} />
-
-          {/* Step 2 Work & Parts Summary */}
-          <View style={styles.textBlockGroup}>
-            <Text style={styles.blockLabel}>Work performed</Text>
-            <Text style={styles.blockValue}>
-              {step2Data?.workPerformed || '—'}
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>
+              Attachments &amp; Notes ({attachments.length}/{MAX_SERVICE_UPLOAD_FILES})
             </Text>
-          </View>
 
-          <View style={styles.textBlockGroup}>
-            <Text style={styles.blockLabel}>Parts replaced</Text>
-            <Text style={styles.blockValue}>
-              {step2Data?.partsReplaced ? step2Data.partsReplaced : 'None listed'}
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TouchableOpacity
+                style={[styles.uploadBtn, { flex: 1 }]}
+                disabled={submitting}
+                onPress={handleAddDocumentAttachment}
+              >
+                <Ionicons name="document-attach-outline" size={17} color="#0056A2" />
+                <Text style={styles.uploadBtnText}>Attach Invoice / PDF</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.uploadBtn, { flex: 1 }]}
+                disabled={submitting}
+                onPress={handleAddPhotoAttachment}
+              >
+                <Ionicons name="images-outline" size={17} color="#0056A2" />
+                <Text style={styles.uploadBtnText}>Add Photo</Text>
+              </TouchableOpacity>
+            </View>
+
+            <Text style={{ fontSize: 11.5, color: '#64748b', marginTop: 4 }}>
+              Supported: PDF, JPG, PNG, WEBP · Max 10 MB each · Uploaded securely when publishing.
             </Text>
-          </View>
 
-          <View style={styles.sectionDivider} />
+            {attachmentError ? (
+              <View style={{ marginTop: 6, gap: 4 }}>
+                <Text style={styles.errorText}>{attachmentError}</Text>
+                {attachmentSettingsNeeded ? (
+                  <TouchableOpacity onPress={() => Linking.openSettings()}>
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: '#0056A2' }}>
+                      Open Device Settings
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            ) : null}
 
-          {/* Step 2 Cost Summary */}
-          <View style={styles.costSummaryList}>
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryLabel}>Labour</Text>
-              <Text style={styles.summaryValue}>
-                {costSummary.formattedLabour}
-              </Text>
-            </View>
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryLabel}>Parts</Text>
-              <Text style={styles.summaryValue}>
-                {costSummary.formattedParts}
-              </Text>
-            </View>
-          </View>
+            {attachments.length > 0 ? (
+              <View style={{ marginTop: 8, gap: 8 }}>
+                {attachments.map((item) => (
+                  <View
+                    key={item.id}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 10,
+                      backgroundColor: '#f8fafc',
+                      borderWidth: 1,
+                      borderColor: '#e2e8f0',
+                      borderRadius: 10,
+                      padding: 8,
+                    }}
+                  >
+                    {isImageFileNameOrMime(
+                      item.asset.fileName,
+                      item.asset.mimeType
+                    ) ? (
+                      <Image
+                        source={{ uri: item.asset.uri }}
+                        style={{ width: 40, height: 40, borderRadius: 7 }}
+                        resizeMode="cover"
+                      />
+                    ) : (
+                      <View
+                        style={{
+                          width: 40,
+                          height: 40,
+                          borderRadius: 7,
+                          backgroundColor: '#eff6ff',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <Ionicons name="document-text-outline" size={20} color="#0056A2" />
+                      </View>
+                    )}
+                    <View style={{ flex: 1 }}>
+                      <Text
+                        style={{ fontSize: 12.5, fontWeight: '700', color: '#0f172a' }}
+                        numberOfLines={1}
+                      >
+                        {item.asset.fileName}
+                      </Text>
+                      <Text style={{ fontSize: 11, color: '#64748b' }}>
+                        {item.fieldName === 'invoice' ? 'Invoice / PDF' : 'Service Photo'}
+                        {item.asset.fileSize ? ` · ${formatFileSize(item.asset.fileSize)}` : ''}
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      onPress={() => handleRemoveAttachment(item.id)}
+                      accessibilityLabel={`Remove ${item.asset.fileName}`}
+                    >
+                      <Ionicons name="close-circle" size={20} color="#dc2626" />
+                    </TouchableOpacity>
+                  </View>
+                ))}
+              </View>
+            ) : null}
 
-          <View style={styles.totalSummaryBox}>
-            <Text style={styles.totalSummaryLabel}>Total</Text>
-            <Text style={styles.totalSummaryValue}>
-              {costSummary.formattedTotal}
-            </Text>
-          </View>
-        </View>
+            <Text style={styles.label}>Invoice Reference (optional)</Text>
+            <TextInput
+              style={styles.input}
+              value={invoiceNumber}
+              onChangeText={setInvoiceNumber}
+              placeholder="e.g. INV-2026-0921"
+              placeholderTextColor="#94a3b8"
+            />
 
-        {/* 6. OWNER AUTHORIZATION CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="shield-checkmark-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Owner authorization</Text>
-          </View>
+            <Text style={styles.label}>Workshop Notes (optional)</Text>
+            <TextInput
+              style={[styles.input, { minHeight: 70 }]}
+              value={notes}
+              onChangeText={setNotes}
+              placeholder="Additional technician remarks"
+              placeholderTextColor="#94a3b8"
+              multiline
+              textAlignVertical="top"
+            />
 
-          <View style={styles.divider} />
-
-          <TouchableOpacity
-            style={[
-              styles.checkboxRow,
-              errors.ownerAuthorizationConfirmed
-                ? styles.checkboxRowError
-                : null,
-            ]}
-            onPress={handleToggleAuthorization}
-            activeOpacity={0.8}
-            accessibilityRole="checkbox"
-            accessibilityState={{ checked: ownerAuthorizationConfirmed }}
-          >
-            <View
-              style={[
-                styles.checkboxBox,
-                ownerAuthorizationConfirmed ? styles.checkboxBoxChecked : null,
-              ]}
+            <TouchableOpacity
+              style={styles.checkRow}
+              onPress={() => setConfirmedAccuracy((prev) => !prev)}
             >
-              {ownerAuthorizationConfirmed ? (
-                <Ionicons name="checkmark" size={14} color="#ffffff" />
-              ) : null}
-            </View>
-            <Text style={styles.checkboxLabel}>
-              I confirm the vehicle owner has reviewed and approved this
-              maintenance entry.
-            </Text>
-          </TouchableOpacity>
-
-          {errors.ownerAuthorizationConfirmed ? (
-            <Text style={styles.errorText}>
-              {errors.ownerAuthorizationConfirmed}
-            </Text>
-          ) : null}
-
-          <View style={styles.helperNoteBox}>
-            <Ionicons
-              name="information-circle-outline"
-              size={15}
-              color="#475569"
-              style={styles.helperNoteIcon}
-            />
-            <Text style={styles.helperNoteText}>
-              Final publishing and owner signature verification will be handled
-              by the backend workflow.
-            </Text>
-          </View>
-        </View>
-
-        {/* 7. ADDITIONAL NOTES CARD */}
-        <View style={styles.card}>
-          <Text style={styles.notesLabel}>Additional notes</Text>
-          <TextInput
-            style={styles.notesInput}
-            value={notes}
-            onChangeText={(text) => {
-              setNotes(text);
-              setDraftSaved(false);
-              setRecordPrepared(false);
-            }}
-            multiline
-            textAlignVertical="top"
-            placeholder="Add internal notes for this service record"
-            placeholderTextColor="#94a3b8"
-            accessibilityLabel="Additional notes"
-          />
-        </View>
-
-        {/* Missing Draft Error (if applicable) */}
-        {errors.drafts ? (
-          <View style={styles.draftsErrorBanner}>
-            <Ionicons name="alert-circle-outline" size={16} color="#dc2626" />
-            <Text style={styles.draftsErrorText}>{errors.drafts}</Text>
-          </View>
-        ) : null}
-
-        {/* 8. PRIMARY & SECONDARY ACTIONS */}
-        <View style={styles.actionsSection}>
-          <TouchableOpacity
-            style={styles.primaryButton}
-            onPress={handlePrepareRecord}
-            activeOpacity={0.85}
-          >
-            <Ionicons
-              name="checkmark-done-outline"
-              size={17}
-              color="#ffffff"
-            />
-            <Text style={styles.primaryButtonText}>
-              Review &amp; prepare record
-            </Text>
-          </TouchableOpacity>
-
-          {recordPrepared ? (
-            <View style={styles.preparedStatusBox}>
-              <Ionicons name="checkmark-circle" size={16} color="#0056A2" />
-              <Text style={styles.preparedStatusText}>
-                Record prepared locally — backend submission not performed.
+              <Ionicons
+                name={confirmedAccuracy ? 'checkbox' : 'square-outline'}
+                size={20}
+                color={confirmedAccuracy ? '#0056A2' : '#64748b'}
+              />
+              <Text style={styles.checkText}>
+                I confirm this verified garage service record is accurate and authorized for this vehicle.
               </Text>
-            </View>
-          ) : null}
+            </TouchableOpacity>
 
-          <TouchableOpacity
-            style={styles.saveDraftButton}
-            onPress={handleSaveDraft}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="bookmark-outline" size={16} color="#0056A2" />
-            <Text style={styles.saveDraftButtonText}>Save draft</Text>
-          </TouchableOpacity>
+            {errorMsg ? <Text style={styles.errorText}>{errorMsg}</Text> : null}
 
-          {draftSaved ? (
-            <View style={styles.draftHintRow}>
-              <Ionicons name="checkmark-circle" size={14} color="#15803d" />
-              <Text style={styles.draftHintText}>Draft saved locally</Text>
-            </View>
-          ) : null}
-        </View>
-      </ScrollView>
+            {createdRecord ? (
+              <View style={styles.successBox}>
+                <Ionicons name="checkmark-circle" size={18} color="#15803d" />
+                <Text style={styles.successText}>
+                  Verified service record published successfully (ID: {createdRecord._id.slice(-8).toUpperCase()}).
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.actionsRow}>
+                <TouchableOpacity
+                  style={styles.draftBtn}
+                  onPress={() => onSaveDraftPress?.(buildDraft())}
+                  disabled={submitting}
+                >
+                  <Text style={styles.draftBtnText}>Save Draft</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.primaryBtn, submitting ? { opacity: 0.65 } : null]}
+                  onPress={handleSubmit}
+                  disabled={submitting}
+                >
+                  {submitting ? (
+                    <ActivityIndicator size="small" color="#ffffff" />
+                  ) : (
+                    <Text style={styles.primaryBtnText}>Publish Service Record</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
 
-      {/* 9. GARAGE BOTTOM NAVIGATION (JOBS ACTIVE) */}
       <View style={styles.bottomTabBar}>
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onGaragePress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Garage"
-        >
-          <Ionicons name="construct-outline" size={20} color="#64748b" />
+        <TouchableOpacity style={styles.tabItem} onPress={() => onGaragePress?.()}>
+          <Ionicons name="home-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Garage</Text>
         </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onVehiclesPress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Vehicles"
-        >
+        <TouchableOpacity style={styles.tabItem} onPress={() => onVehiclesPress?.()}>
           <Ionicons name="car-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Vehicles</Text>
         </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onJobsPress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Jobs"
-        >
-          <Ionicons name="clipboard" size={20} color="#0056A2" />
+        <TouchableOpacity style={styles.tabItem} onPress={() => onJobsPress?.()}>
+          <Ionicons name="construct" size={20} color="#0056A2" />
           <Text style={[styles.tabLabel, styles.tabLabelActive]}>Jobs</Text>
         </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onBillingPress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Billing"
-        >
+        <TouchableOpacity style={styles.tabItem} onPress={() => onBillingPress?.()}>
           <Ionicons name="receipt-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Billing</Text>
         </TouchableOpacity>
@@ -619,10 +546,7 @@ export const AddMaintenanceStep3Screen: React.FC<
 };
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: '#ffffff',
-  },
+  safeArea: { flex: 1, backgroundColor: '#f8fafc' },
   headerBar: {
     height: 58,
     backgroundColor: '#ffffff',
@@ -633,15 +557,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
   },
-  headerLogo: {
-    height: 36,
-    width: 152,
-  },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
+  headerLogo: { height: 36, width: 152 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   headerIconButton: {
     width: 36,
     height: 36,
@@ -651,469 +568,104 @@ const styles = StyleSheet.create({
     borderColor: '#e2e8f0',
     alignItems: 'center',
     justifyContent: 'center',
-    position: 'relative',
   },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
-  },
-  scrollView: {
-    flex: 1,
-    backgroundColor: '#f8fafc',
-  },
-  scrollContent: {
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 24,
-  },
-  backButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 2,
-    paddingVertical: 4,
-    paddingRight: 8,
-    marginBottom: 10,
-  },
-  backButtonText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#0056A2',
-  },
-  pageIntro: {
-    marginBottom: 14,
-  },
-  eyebrow: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    letterSpacing: 0.9,
-    color: '#0056A2',
-    marginBottom: 4,
-  },
-  pageTitle: {
-    fontSize: 24,
-    lineHeight: 30,
-    fontWeight: '800',
-    color: '#0f172a',
-    letterSpacing: -0.3,
-    marginBottom: 6,
-  },
-  vehicleSubtitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  vehicleSubtitleText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#334155',
-    flexShrink: 1,
-  },
-  stepSection: {
+  scrollView: { flex: 1 },
+  scrollContent: { padding: 16, paddingBottom: 28, gap: 12 },
+  backBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  backBtnText: { fontSize: 13, fontWeight: '600', color: '#0056A2' },
+  eyebrow: { fontSize: 11, fontWeight: '700', color: '#0056A2', letterSpacing: 0.7 },
+  title: { fontSize: 22, fontWeight: '800', color: '#0f172a' },
+  subtitle: { fontSize: 13, color: '#64748b' },
+  card: {
     backgroundColor: '#ffffff',
     borderRadius: 14,
     borderWidth: 1,
     borderColor: '#e2e8f0',
-    padding: 13,
-    marginBottom: 16,
-  },
-  stepLabel: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: '#0f172a',
-    marginBottom: 9,
-  },
-  stepProgressRow: {
-    flexDirection: 'row',
-    gap: 6,
-  },
-  stepSegment: {
-    flex: 1,
-    height: 6,
-    borderRadius: 999,
-  },
-  stepSegmentActive: {
-    backgroundColor: '#0056A2',
-  },
-  card: {
-    backgroundColor: '#ffffff',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
     padding: 16,
-    marginBottom: 14,
-    shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.03,
-    shadowRadius: 6,
-    elevation: 1,
-  },
-  cardHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 9,
-  },
-  cardIconBox: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
-    backgroundColor: '#ebf5ff',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  cardTitle: {
-    fontSize: 15.5,
-    fontWeight: '800',
-    color: '#0f172a',
-    flexShrink: 1,
-  },
-  divider: {
-    height: 1,
-    backgroundColor: '#f1f5f9',
-    marginVertical: 13,
-  },
-  rowDivider: {
-    height: 1,
-    backgroundColor: '#f1f5f9',
-    marginVertical: 12,
-  },
-  sectionDivider: {
-    height: 1,
-    backgroundColor: '#e2e8f0',
-    marginVertical: 13,
-  },
-  docRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
     gap: 10,
   },
-  docInfoCol: {
-    flex: 1,
-    minWidth: 0,
-  },
-  docTitle: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#0f172a',
-    marginBottom: 4,
-  },
-  docSubtext: {
-    fontSize: 12,
-    color: '#64748b',
-  },
-  attachedMetaRow: {
+  cardTitle: { fontSize: 15, fontWeight: '700', color: '#0f172a' },
+  kvRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 6,
+    justifyContent: 'space-between',
+    borderTopWidth: 1,
+    borderTopColor: '#f1f5f9',
+    paddingTop: 8,
+    gap: 10,
   },
-  attachedFileName: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#1e293b',
-    flexShrink: 1,
-  },
-  attachedPill: {
-    backgroundColor: '#f0fdf4',
-    borderWidth: 1,
-    borderColor: '#bbf7d0',
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
-  attachedPillText: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    color: '#15803d',
-  },
-  uploadButton: {
+  kvLabel: { fontSize: 12.5, color: '#64748b' },
+  kvVal: { fontSize: 13, fontWeight: '700', color: '#0f172a' },
+  uploadBtn: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: '#ebf5ff',
-    borderWidth: 1,
-    borderColor: '#bfdbfe',
-    borderRadius: 9,
-    paddingHorizontal: 12,
-    height: 36,
-    flexShrink: 0,
-  },
-  uploadButtonText: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: '#0056A2',
-  },
-  removeButton: {
-    backgroundColor: '#fef2f2',
-    borderWidth: 1,
-    borderColor: '#fecaca',
-    borderRadius: 9,
-    paddingHorizontal: 12,
-    height: 36,
     alignItems: 'center',
     justifyContent: 'center',
-    flexShrink: 0,
-  },
-  removeButtonText: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: '#dc2626',
-  },
-  summaryList: {
-    gap: 9,
-  },
-  costSummaryList: {
     gap: 8,
-    marginBottom: 12,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: '#93c5fd',
+    backgroundColor: '#f8fbff',
+    borderRadius: 10,
+    paddingVertical: 12,
   },
-  summaryRow: {
+  uploadBtnText: { fontSize: 13, fontWeight: '700', color: '#0056A2' },
+  infoBox: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  summaryLabel: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: '#64748b',
-    flexShrink: 0,
-  },
-  summaryValue: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#0f172a',
-    textAlign: 'right',
-    flex: 1,
-  },
-  textBlockGroup: {
-    marginBottom: 11,
-  },
-  blockLabel: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#64748b',
-    marginBottom: 4,
-  },
-  blockValue: {
-    fontSize: 13,
-    lineHeight: 19,
-    fontWeight: '500',
-    color: '#0f172a',
-  },
-  totalSummaryBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    gap: 8,
     backgroundColor: '#ebf5ff',
-    borderWidth: 1,
-    borderColor: '#bfdbfe',
-    borderRadius: 11,
-    paddingVertical: 11,
-    paddingHorizontal: 13,
+    borderRadius: 10,
+    padding: 10,
   },
-  totalSummaryLabel: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#004684',
-  },
-  totalSummaryValue: {
-    fontSize: 17.5,
-    fontWeight: '800',
-    color: '#003566',
-  },
-  checkboxRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
-    backgroundColor: '#f8fafc',
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    borderRadius: 11,
-    padding: 12,
-  },
-  checkboxRowError: {
-    borderColor: '#dc2626',
-    backgroundColor: '#fef2f2',
-  },
-  checkboxBox: {
-    width: 21,
-    height: 21,
-    borderRadius: 6,
-    borderWidth: 1.5,
-    borderColor: '#94a3b8',
-    backgroundColor: '#ffffff',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 1,
-    flexShrink: 0,
-  },
-  checkboxBoxChecked: {
-    backgroundColor: '#0056A2',
-    borderColor: '#0056A2',
-  },
-  checkboxLabel: {
-    flex: 1,
-    fontSize: 13,
-    lineHeight: 19,
-    fontWeight: '600',
-    color: '#0f172a',
-  },
-  errorText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: '#dc2626',
-    marginTop: 7,
-  },
-  helperNoteBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 7,
-    marginTop: 11,
-  },
-  helperNoteIcon: {
-    marginTop: 1,
-  },
-  helperNoteText: {
-    flex: 1,
-    fontSize: 11.5,
-    lineHeight: 16.5,
-    color: '#475569',
-  },
-  notesLabel: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#0f172a',
-    marginBottom: 8,
-  },
-  notesInput: {
-    minHeight: 84,
-    backgroundColor: '#f8fafc',
+  infoText: { flex: 1, fontSize: 12, color: '#1e3a8a', lineHeight: 17 },
+  label: { fontSize: 12, fontWeight: '600', color: '#334155', marginTop: 2 },
+  input: {
     borderWidth: 1,
     borderColor: '#cbd5e1',
     borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    fontSize: 13.5,
-    lineHeight: 20,
+    fontSize: 14,
     color: '#0f172a',
   },
-  draftsErrorBanner: {
+  checkRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginTop: 4 },
+  checkText: { flex: 1, fontSize: 12.5, color: '#334155', lineHeight: 18 },
+  errorText: { fontSize: 12.5, color: '#dc2626', fontWeight: '600' },
+  successBox: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: '#fef2f2',
+    backgroundColor: '#f0fdf4',
     borderWidth: 1,
-    borderColor: '#fecaca',
+    borderColor: '#bbf7d0',
     borderRadius: 10,
-    padding: 11,
-    marginBottom: 12,
+    padding: 12,
   },
-  draftsErrorText: {
+  successText: { flex: 1, fontSize: 13, color: '#15803d', fontWeight: '700' },
+  actionsRow: { flexDirection: 'row', gap: 10, marginTop: 6 },
+  draftBtn: {
     flex: 1,
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#dc2626',
-  },
-  actionsSection: {
-    gap: 10,
-    marginBottom: 4,
-  },
-  primaryButton: {
-    height: 48,
-    backgroundColor: '#0056A2',
-    borderRadius: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 7,
-    shadowColor: '#0056A2',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.18,
-    shadowRadius: 8,
-    elevation: 3,
-  },
-  primaryButtonText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#ffffff',
-  },
-  preparedStatusBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#ebf5ff',
     borderWidth: 1,
-    borderColor: '#bfdbfe',
-    borderRadius: 11,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    gap: 8,
-  },
-  preparedStatusText: {
-    flex: 1,
-    fontSize: 12.5,
-    lineHeight: 17,
-    fontWeight: '700',
-    color: '#004684',
-  },
-  saveDraftButton: {
-    height: 46,
-    backgroundColor: '#ffffff',
-    borderWidth: 1.2,
-    borderColor: '#0056A2',
-    borderRadius: 12,
-    flexDirection: 'row',
+    borderColor: '#cbd5e1',
+    borderRadius: 10,
+    paddingVertical: 12,
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
   },
-  saveDraftButtonText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#0056A2',
-  },
-  draftHintRow: {
-    flexDirection: 'row',
+  draftBtnText: { fontSize: 13.5, fontWeight: '600', color: '#475569' },
+  primaryBtn: {
+    flex: 2,
+    backgroundColor: '#0056A2',
+    borderRadius: 10,
+    paddingVertical: 12,
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    paddingTop: 2,
   },
-  draftHintText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#15803d',
-  },
+  primaryBtnText: { fontSize: 13.5, fontWeight: '700', color: '#ffffff' },
   bottomTabBar: {
-    height: 56,
+    flexDirection: 'row',
     backgroundColor: '#ffffff',
     borderTopWidth: 1,
     borderTopColor: '#e2e8f0',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
+    paddingVertical: 8,
   },
-  tabItem: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 6,
-    gap: 2,
-  },
-  tabLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#64748b',
-  },
-  tabLabelActive: {
-    color: '#0056A2',
-    fontWeight: '700',
-  },
+  tabItem: { flex: 1, alignItems: 'center', gap: 3 },
+  tabLabel: { fontSize: 11, fontWeight: '600', color: '#64748b' },
+  tabLabelActive: { color: '#0056A2' },
 });

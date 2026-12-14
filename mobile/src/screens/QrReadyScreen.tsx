@@ -1,19 +1,32 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   StyleSheet,
   Text,
   View,
   TouchableOpacity,
   ScrollView,
   Image,
-  SafeAreaView,
   Share,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import QRCode from 'react-native-qrcode-svg';
 import { QrConfigData } from './QrConfigureScreen';
+import { VehicleItem } from './VehiclesScreen';
+import { sharingService } from '../services/sharing.service';
+import { ApiError } from '../types/api.types';
+import {
+  formatShortDate,
+  formatVehicleRefLabel,
+  ShareLink,
+} from '../types/domain.types';
 
 export interface QrReadyScreenProps {
+  selectedVehicle?: VehicleItem | null;
+  vehicles?: VehicleItem[];
   qrConfig?: QrConfigData | null;
+  existingLink?: ShareLink | null;
   onBackPress?: () => void;
   onDonePress?: () => void;
   onNotificationsPress?: () => void;
@@ -24,27 +37,20 @@ export interface QrReadyScreenProps {
   onHealthPress?: () => void;
 }
 
-const LOCAL_QR_CODE = 'AC360-QR-0492';
-
-// Deterministic 13x13 decorative QR visual matrix (local preview only)
-const QR_PREVIEW_MATRIX: number[][] = [
-  [1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1],
-  [1, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 1],
-  [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1],
-  [1, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 0, 1],
-  [1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1],
-  [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0],
-  [1, 0, 1, 1, 0, 1, 1, 0, 1, 0, 1, 1, 0],
-  [0, 1, 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 1],
-  [1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1, 0, 1],
-  [1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 0],
-  [1, 0, 1, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1],
-  [1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 1, 0],
-  [1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 1, 1],
-];
+const computeQrExpiryIso = (expiresIn?: string): string => {
+  const lower = (expiresIn || '').toLowerCase();
+  let hours = 48;
+  if (lower.includes('24')) hours = 24;
+  else if (lower.includes('72')) hours = 72;
+  else if (lower.includes('7')) hours = 24 * 7;
+  return new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
+};
 
 export const QrReadyScreen: React.FC<QrReadyScreenProps> = ({
+  selectedVehicle,
+  vehicles = [],
   qrConfig,
+  existingLink,
   onBackPress,
   onDonePress,
   onNotificationsPress,
@@ -54,35 +60,97 @@ export const QrReadyScreen: React.FC<QrReadyScreenProps> = ({
   onSharingPress,
   onHealthPress,
 }) => {
+  const [shareLink, setShareLink] = useState<ShareLink | null>(existingLink ?? null);
+  const [rawToken, setRawToken] = useState<string | null>(null);
+  const [creating, setCreating] = useState<boolean>(!existingLink);
+  const [revoking, setRevoking] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<boolean>(false);
-  const [revokedLocally, setRevokedLocally] = useState<boolean>(false);
 
-  const purpose = qrConfig?.purpose || 'Insurance inspection';
-  const vehicle = qrConfig?.vehicle || 'WP ABC-1234 · Toyota Aqua';
+  const resolveVehicleId = (): string | undefined => {
+    if (selectedVehicle?.id) return selectedVehicle.id;
+    if (qrConfig?.vehicle) {
+      const found = vehicles.find(
+        (v) =>
+          qrConfig.vehicle.includes(v.registration) ||
+          qrConfig.vehicle.includes(v.name)
+      );
+      if (found) return found.id;
+    }
+    return vehicles[0]?.id;
+  };
+
+  const createQrToken = useCallback(async () => {
+    const targetVehicleId = resolveVehicleId();
+    if (!targetVehicleId) {
+      setCreating(false);
+      setErrorMsg('Register or select a vehicle before creating a share token.');
+      return;
+    }
+    setCreating(true);
+    setErrorMsg(null);
+    try {
+      const parsedMax = qrConfig?.maxScans ? Number(qrConfig.maxScans) : undefined;
+      const res = await sharingService.createShareLink({
+        vehicleId: targetVehicleId,
+        purpose: qrConfig?.purpose?.trim() || 'QR Vehicle Verification',
+        permissionLevel: 'selected',
+        allowedSections: ['services', 'documents'],
+        expiresAt: computeQrExpiryIso(qrConfig?.expiresIn),
+        maxViews:
+          parsedMax && Number.isFinite(parsedMax) && parsedMax >= 1
+            ? parsedMax
+            : undefined,
+      });
+      setShareLink(res.shareLink);
+      setRawToken(res.rawToken);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to create share token right now.'
+      );
+    } finally {
+      setCreating(false);
+    }
+  }, [selectedVehicle?.id, qrConfig, vehicles]);
+
+  useEffect(() => {
+    if (existingLink) {
+      setShareLink(existingLink);
+      setCreating(false);
+    } else {
+      createQrToken();
+    }
+  }, [existingLink]);
+
+  const isRevoked = shareLink?.status === 'revoked';
+  const purpose = shareLink?.purpose || qrConfig?.purpose || 'Vehicle verification';
+  const vehicle = shareLink
+    ? formatVehicleRefLabel(
+        shareLink.vehicleId,
+        selectedVehicle
+          ? `${selectedVehicle.registration} · ${selectedVehicle.name}`
+          : 'Registered vehicle'
+      )
+    : qrConfig?.vehicle || 'Registered vehicle';
   const selectedRecords =
-    qrConfig?.selectedRecords ||
-    '21 Sep service · 15 May service · emissions report';
-  const expiresIn = qrConfig?.expiresIn || '48 hours';
-  const maxScans = qrConfig?.maxScans || '10';
-  const requireViewerName = qrConfig?.requireViewerName ?? true;
-  const requireOtp = qrConfig?.requireOtp ?? true;
-
-  const protectionSummaryLabel =
-    requireViewerName && requireOtp
-      ? 'Viewer name + OTP'
-      : requireViewerName
-      ? 'Viewer name only'
-      : requireOtp
-      ? 'OTP only'
-      : 'Standard access';
+    shareLink?.allowedSections?.length
+      ? shareLink.allowedSections.join(', ')
+      : 'services, documents';
+  const maxScans = shareLink?.maxViews ? String(shareLink.maxViews) : 'Unlimited';
+  const shareUrl = rawToken
+    ? sharingService.buildPublicShareUrl(rawToken)
+    : '';
 
   const handleShareQr = async () => {
+    if (!shareUrl) return;
     try {
       await Share.share({
-        message: `AutoCare 360 protected QR access\nPurpose: ${purpose}\nVehicle: ${vehicle}\nCode: ${LOCAL_QR_CODE}`,
+        message: `AutoCare 360 protected vehicle share\nPurpose: ${purpose}\nVehicle: ${vehicle}\nLink: ${shareUrl}`,
       });
     } catch {
-      // Safe no-op if native share sheet is dismissed or unavailable
+      // Safe no-op
     }
   };
 
@@ -90,19 +158,34 @@ export const QrReadyScreen: React.FC<QrReadyScreenProps> = ({
     setSaveNotice(true);
   };
 
-  const handleRevokeQr = () => {
-    setRevokedLocally(true);
-    setSaveNotice(false);
+  const handleRevokeQr = async () => {
+    if (!shareLink?._id || revoking || isRevoked) return;
+    setRevoking(true);
+    setErrorMsg(null);
+    try {
+      const updated = await sharingService.revokeShareLink(shareLink._id);
+      setShareLink(updated);
+      setSaveNotice(false);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to revoke share token right now.'
+      );
+    } finally {
+      setRevoking(false);
+    }
   };
 
   const accessDetailRows: Array<{ label: string; value: string }> = [
     { label: 'Purpose', value: purpose },
     { label: 'Vehicle', value: vehicle },
-    { label: 'Records', value: selectedRecords },
-    { label: 'Expires in', value: expiresIn },
-    { label: 'Maximum scans', value: maxScans },
-    { label: 'Viewer name', value: requireViewerName ? 'Required' : 'Optional' },
-    { label: 'OTP verification', value: requireOtp ? 'Required' : 'Off' },
+    { label: 'Sections', value: selectedRecords },
+    {
+      label: 'Expires on',
+      value: shareLink?.expiresAt ? formatShortDate(shareLink.expiresAt) : '—',
+    },
+    { label: 'Maximum views', value: maxScans },
   ];
 
   return (
@@ -164,70 +247,99 @@ export const QrReadyScreen: React.FC<QrReadyScreenProps> = ({
           </Text>
         </View>
 
-        {/* 3. SUCCESS CARD + QR VISUAL */}
+        {/* 3. REAL BACKEND TOKEN + HONEST PHASE F QR VISUAL PLACEHOLDER */}
+        {creating ? (
+          <View style={[styles.qrHeroCard, { paddingVertical: 28, gap: 10 }]}>
+            <ActivityIndicator size="large" color="#0056A2" />
+            <Text style={styles.qrHelper}>Generating secure share token...</Text>
+          </View>
+        ) : errorMsg && !shareLink ? (
+          <View style={[styles.qrHeroCard, { gap: 10 }]}>
+            <Text style={[styles.heroPurpose, { color: '#dc2626' }]}>
+              Could not generate share token
+            </Text>
+            <Text style={styles.qrHelper}>{errorMsg}</Text>
+            <TouchableOpacity style={styles.shareButton} onPress={createQrToken}>
+              <Text style={styles.shareButtonText}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
         <View style={styles.qrHeroCard}>
           <View
             style={[
               styles.createdBadge,
-              revokedLocally ? styles.revokedBadge : null,
+              isRevoked ? styles.revokedBadge : null,
             ]}
           >
             <Ionicons
-              name={revokedLocally ? 'close-circle' : 'checkmark-circle'}
+              name={isRevoked ? 'close-circle' : 'checkmark-circle'}
               size={13}
-              color={revokedLocally ? '#dc2626' : '#15803d'}
+              color={isRevoked ? '#dc2626' : '#15803d'}
             />
             <Text
               style={[
                 styles.createdBadgeText,
-                revokedLocally ? styles.revokedBadgeText : null,
+                isRevoked ? styles.revokedBadgeText : null,
               ]}
             >
-              {revokedLocally ? 'Revoked locally' : 'Protected QR created'}
+              {isRevoked ? 'Revoked' : 'Share token active'}
             </Text>
           </View>
 
           <Text style={styles.heroPurpose}>{purpose}</Text>
           <Text style={styles.heroVehicle}>{vehicle}</Text>
 
-          {/* Square Deterministic Local QR Visual */}
           <View
             style={[
               styles.qrFrame,
-              revokedLocally ? styles.qrFrameRevoked : null,
+              isRevoked ? styles.qrFrameRevoked : null,
+              { padding: 16, alignItems: 'center', justifyContent: 'center', gap: 10 },
             ]}
-            accessible
-            accessibilityLabel={`Decorative local QR preview for code ${LOCAL_QR_CODE}`}
           >
-            <View style={styles.qrGrid}>
-              {QR_PREVIEW_MATRIX.map((row, rowIdx) => (
-                <View key={`row-${rowIdx}`} style={styles.qrRow}>
-                  {row.map((cell, colIdx) => (
-                    <View
-                      key={`cell-${rowIdx}-${colIdx}`}
-                      style={[
-                        styles.qrCell,
-                        cell === 1 ? styles.qrCellDark : styles.qrCellLight,
-                      ]}
-                    />
-                  ))}
-                </View>
-              ))}
-            </View>
+            {isRevoked ? (
+              <>
+                <Ionicons name="close-circle-outline" size={44} color="#dc2626" />
+                <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#b91c1c', textAlign: 'center' }}>
+                  QR access has been revoked
+                </Text>
+              </>
+            ) : shareUrl ? (
+              <>
+                <QRCode
+                  value={shareUrl}
+                  size={188}
+                  color="#0f172a"
+                  backgroundColor="#ffffff"
+                />
+                <Text style={{ fontSize: 11.5, color: '#475569', textAlign: 'center' }}>
+                  Scan to open the protected read-only vehicle passport
+                </Text>
+              </>
+            ) : (
+              <>
+                <Ionicons name="shield-checkmark-outline" size={40} color="#0056A2" />
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#0f172a', textAlign: 'center' }}>
+                  Existing share link active
+                </Text>
+                <Text style={{ fontSize: 11, color: '#64748b', textAlign: 'center' }}>
+                  For security, raw share tokens are only shown once at creation. Create a new QR to display a fresh scannable code.
+                </Text>
+              </>
+            )}
           </View>
 
           <View style={styles.codePill}>
-            <Ionicons name="qr-code-outline" size={14} color="#0056A2" />
-            <Text style={styles.codePillText}>{LOCAL_QR_CODE}</Text>
+            <Ionicons name="link-outline" size={14} color="#0056A2" />
+            <Text style={styles.codePillText} numberOfLines={1}>
+              {rawToken ? `${rawToken.slice(0, 16)}…` : shareLink?._id || 'Active'}
+            </Text>
           </View>
 
-          <Text style={styles.qrHelper}>
-            Scan to open protected vehicle records.
-          </Text>
           <Text style={styles.qrPreviewDisclaimer}>
-            Local visual preview only — server QR token not generated.
+            Real backend share link created. Scannable QR graphic will be enabled in Phase F.
           </Text>
         </View>
+        )}
 
         {/* 4. ACCESS DETAILS CARD */}
         <View style={styles.card}>
@@ -278,35 +390,41 @@ export const QrReadyScreen: React.FC<QrReadyScreenProps> = ({
               <Text
                 style={[
                   styles.detailValue,
-                  revokedLocally ? styles.statusRevoked : styles.statusActive,
+                  isRevoked ? styles.statusRevoked : styles.statusActive,
                 ]}
               >
-                {revokedLocally ? 'Revoked locally' : 'Active locally'}
+                {shareLink ? shareLink.status.toUpperCase() : 'PENDING'}
               </Text>
             </View>
 
             <View style={styles.detailRow}>
-              <Text style={styles.detailLabel}>Scans used:</Text>
-              <Text style={styles.detailValue}>0 / {maxScans}</Text>
+              <Text style={styles.detailLabel}>Views used:</Text>
+              <Text style={styles.detailValue}>
+                {shareLink?.viewCount ?? 0} / {maxScans}
+              </Text>
             </View>
 
             <View style={styles.detailRow}>
-              <Text style={styles.detailLabel}>Protection:</Text>
-              <Text style={styles.detailValue}>{protectionSummaryLabel}</Text>
+              <Text style={styles.detailLabel}>Permission:</Text>
+              <Text style={styles.detailValue}>
+                {shareLink?.permissionLevel || 'selected'}
+              </Text>
             </View>
           </View>
         </View>
 
         {/* 6. ACTION BUTTONS */}
         <View style={styles.actionsSection}>
-          <TouchableOpacity
-            style={styles.shareButton}
-            onPress={handleShareQr}
-            activeOpacity={0.85}
-          >
-            <Ionicons name="share-outline" size={17} color="#ffffff" />
-            <Text style={styles.shareButtonText}>Share QR</Text>
-          </TouchableOpacity>
+          {rawToken ? (
+            <TouchableOpacity
+              style={styles.shareButton}
+              onPress={handleShareQr}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="share-outline" size={17} color="#ffffff" />
+              <Text style={styles.shareButtonText}>Share access link</Text>
+            </TouchableOpacity>
+          ) : null}
 
           <View style={styles.secondaryRow}>
             <TouchableOpacity
@@ -335,25 +453,37 @@ export const QrReadyScreen: React.FC<QrReadyScreenProps> = ({
                 color="#0056A2"
               />
               <Text style={styles.infoNoticeText}>
-                QR prepared locally — file export not configured.
+                QR image export requires native QR rendering (Phase F). Share the live link above instead.
               </Text>
             </View>
           ) : null}
 
-          <TouchableOpacity
-            style={styles.revokeButton}
-            onPress={handleRevokeQr}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="ban-outline" size={16} color="#dc2626" />
-            <Text style={styles.revokeButtonText}>Revoke QR</Text>
-          </TouchableOpacity>
+          {shareLink && !isRevoked ? (
+            <TouchableOpacity
+              style={styles.revokeButton}
+              onPress={handleRevokeQr}
+              disabled={revoking}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="ban-outline" size={16} color="#dc2626" />
+              <Text style={styles.revokeButtonText}>
+                {revoking ? 'Revoking...' : 'Revoke share token'}
+              </Text>
+            </TouchableOpacity>
+          ) : null}
 
-          {revokedLocally ? (
+          {errorMsg && shareLink ? (
+            <View style={styles.revokedNoticeBox}>
+              <Ionicons name="alert-circle" size={15} color="#b91c1c" />
+              <Text style={styles.revokedNoticeText}>{errorMsg}</Text>
+            </View>
+          ) : null}
+
+          {isRevoked ? (
             <View style={styles.revokedNoticeBox}>
               <Ionicons name="alert-circle" size={15} color="#b91c1c" />
               <Text style={styles.revokedNoticeText}>
-                QR revoked locally — backend not updated.
+                Share token revoked on the server.
               </Text>
             </View>
           ) : null}

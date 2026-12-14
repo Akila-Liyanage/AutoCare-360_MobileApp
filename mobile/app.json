@@ -1,13 +1,18 @@
 {
   "expo": {
-    "name": "mobile",
+    "name": "AutoCare 360",
     "slug": "mobile",
+    "scheme": "autocare360",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "AutoCare 360 uses the camera to scan verified service QR codes and capture profile or vehicle photos.",
+        "NSPhotoLibraryUsageDescription": "AutoCare 360 accesses your photo library so you can upload profile, vehicle, and service photos."
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -16,10 +21,33 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_EXTERNAL_STORAGE"
+      ],
       "predictiveBackGestureEnabled": false
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow AutoCare 360 to access your camera to scan verified service QR codes and capture photos."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow AutoCare 360 to access your photo library to upload profile, vehicle, and service images.",
+          "cameraPermission": "Allow AutoCare 360 to use your camera to capture vehicle or profile photos."
+        }
+      ],
+      "expo-document-picker",
+      "@react-native-community/datetimepicker"
+    ]
   }
 }
