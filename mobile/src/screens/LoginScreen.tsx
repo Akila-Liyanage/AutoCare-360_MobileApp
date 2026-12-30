@@ -10,28 +10,27 @@ import {
   Platform,
   ScrollView,
   Image,
-  Dimensions,
-  SafeAreaView,
-  Alert,
+  useWindowDimensions,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
 import { THEME } from '../constants/theme';
 import { AuthRole } from '../types/auth.types';
-
-const { width } = Dimensions.get('window');
+import {
+  getKeyboardAvoidingBehavior,
+  getResponsivePadding,
+  UI_LAYOUT,
+} from '../components/ui';
 
 interface LoginScreenProps {
   onNavigateToRegister: () => void;
+  onNavigateToForgotPassword: () => void;
   initialEmail?: string;
+  successNotice?: string | null;
+  onDismissSuccessNotice?: () => void;
 }
-
-const DEMO_EMAILS: Record<AuthRole, string> = {
-  owner: 'david.silva@autocare.io',
-  garage: 'service@apexprecision.com',
-  admin: 'admin.silva@autocare.io',
-};
 
 const ROLE_BUTTON_LABELS: Record<AuthRole, string> = {
   owner: 'Sign In As Vehicle Owner',
@@ -41,13 +40,28 @@ const ROLE_BUTTON_LABELS: Record<AuthRole, string> = {
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   onNavigateToRegister,
+  onNavigateToForgotPassword,
   initialEmail,
+  successNotice,
+  onDismissSuccessNotice,
 }) => {
-  const { login, error, clearError, isLoading } = useAuth();
+  const {
+    login,
+    error,
+    sessionNotice,
+    pendingVerificationMessage,
+    clearError,
+    clearSessionNotice,
+    clearPendingVerification,
+    isLoading,
+  } = useAuth();
 
+  const { width: windowWidth } = useWindowDimensions();
+  const logoWidth = Math.min(windowWidth * 0.65, 230);
+  const horizontalPadding = getResponsivePadding(windowWidth);
   const [selectedRole, setSelectedRole] = useState<AuthRole>('owner');
-  const [email, setEmail] = useState<string>(initialEmail || DEMO_EMAILS.owner);
-  const [password, setPassword] = useState<string>('Password123!');
+  const [email, setEmail] = useState<string>(initialEmail || '');
+  const [password, setPassword] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [rememberDevice, setRememberDevice] = useState<boolean>(true);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -55,20 +69,22 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
   const handleRoleSelect = (role: AuthRole) => {
     setSelectedRole(role);
+    // Always clear credentials on manual role switch so values never leak across role tabs
+    setEmail('');
+    setPassword('');
     setLocalError(null);
     setLocalSuccess(null);
     clearError();
-
-    // If email is currently one of the demo emails or empty, update to the selected role's demo email
-    if (!email || Object.values(DEMO_EMAILS).includes(email.trim().toLowerCase())) {
-      setEmail(DEMO_EMAILS[role]);
-    }
+    clearPendingVerification();
   };
 
   const handleLoginSubmit = async () => {
     setLocalError(null);
     setLocalSuccess(null);
     clearError();
+    clearSessionNotice();
+    clearPendingVerification();
+    onDismissSuccessNotice?.();
 
     const trimmedEmail = email.trim();
     if (!trimmedEmail) {
@@ -82,7 +98,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
     try {
       await login({
-        username: trimmedEmail,
+        email: trimmedEmail,
         password,
         role: selectedRole,
         selectedRole,
@@ -90,17 +106,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       });
       setLocalSuccess('Authentication successful! Welcome to AutoCare 360.');
     } catch (err: unknown) {
+      if (
+        err instanceof Error &&
+        err.name === 'AuthServiceError' &&
+        ((err as any).code === 'PENDING_VERIFICATION' || (err as any).code === 'INACTIVE_GARAGE')
+      ) {
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Login failed. Please check your credentials.';
       setLocalError(msg);
     }
   };
 
   const handleForgotPassword = () => {
-    Alert.alert(
-      'Password Recovery',
-      `A password reset link or verification code can be sent to ${email || 'your email'}. Please check your inbox or visit the AutoCare 360 web portal.`,
-      [{ text: 'OK' }]
-    );
+    onNavigateToForgotPassword();
   };
 
   const displayError = localError || error;
@@ -111,7 +130,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       <View style={styles.topLogoBar}>
         <Image
           source={require('../../assets/autocare-logo.png')}
-          style={styles.logoImage}
+          style={[styles.logoImage, { width: logoWidth }]}
           resizeMode="contain"
           accessible
           accessibilityLabel="AutoCare 360 Logo"
@@ -134,10 +153,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
         <KeyboardAvoidingView
           style={styles.keyboardContainer}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={getKeyboardAvoidingBehavior()}
         >
           <ScrollView
-            contentContainerStyle={styles.scrollContent}
+            contentContainerStyle={[
+              styles.scrollContent,
+              { paddingHorizontal: horizontalPadding },
+            ]}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
@@ -148,7 +170,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 <View style={styles.shieldBadge}>
                   <Ionicons name="shield-checkmark-outline" size={18} color="#00B4EB" />
                 </View>
-                <Text style={styles.cardTitle}>Sign In to AutoCare 360</Text>
+                <Text style={styles.cardTitle} accessibilityRole="header">
+                  Sign In to AutoCare 360
+                </Text>
                 <Text style={styles.cardSubtitle}>
                   Access your digital vehicle passport, garage workstation, or administrative audit console
                 </Text>
@@ -237,6 +261,22 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   </TouchableOpacity>
                 </View>
 
+                {/* Pending Garage Verification Notice */}
+                {pendingVerificationMessage ? (
+                  <View style={styles.pendingBanner}>
+                    <Ionicons name="time-outline" size={17} color="#b45309" />
+                    <Text style={styles.pendingText}>{pendingVerificationMessage}</Text>
+                  </View>
+                ) : null}
+
+                {/* Session Restore / Network Notice */}
+                {sessionNotice && !pendingVerificationMessage ? (
+                  <View style={styles.sessionNoticeBanner}>
+                    <Ionicons name="information-circle-outline" size={17} color="#0056A2" />
+                    <Text style={styles.sessionNoticeText}>{sessionNotice}</Text>
+                  </View>
+                ) : null}
+
                 {/* Inline Error Notice */}
                 {displayError ? (
                   <View style={styles.errorBanner}>
@@ -246,10 +286,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 ) : null}
 
                 {/* Inline Success Notice */}
-                {localSuccess ? (
+                {localSuccess || successNotice ? (
                   <View style={styles.successBanner}>
                     <Ionicons name="checkmark-circle-outline" size={16} color="#16a34a" />
-                    <Text style={styles.successText}>{localSuccess}</Text>
+                    <Text style={styles.successText}>{localSuccess || successNotice}</Text>
                   </View>
                 ) : null}
 
@@ -339,7 +379,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       <Ionicons name="checkmark" size={12} color="#ffffff" />
                     )}
                   </View>
-                  <Text style={styles.rememberText}>Remember this device for 30 days</Text>
+                  <Text style={styles.rememberText}>Keep me signed in on this device</Text>
                 </TouchableOpacity>
 
                 {/* Sign In CTA Button */}
@@ -386,29 +426,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           </ScrollView>
         </KeyboardAvoidingView>
       </LinearGradient>
-
-      {/* 4. Bottom Navigation Bar matching Screenshot */}
-      <View style={styles.bottomTabBar}>
-        <TouchableOpacity style={styles.tabItem} activeOpacity={0.7}>
-          <Ionicons name="home" size={20} color="#0056A2" />
-          <Text style={[styles.tabLabel, styles.tabLabelActive]}>Home</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.tabItem} activeOpacity={0.7}>
-          <Ionicons name="car-outline" size={20} color="#64748b" />
-          <Text style={styles.tabLabel}>Vehicles</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.tabItem} activeOpacity={0.7}>
-          <Ionicons name="document-text-outline" size={20} color="#64748b" />
-          <Text style={styles.tabLabel}>Records</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.tabItem} activeOpacity={0.7}>
-          <Ionicons name="person-outline" size={20} color="#64748b" />
-          <Text style={styles.tabLabel}>Profile</Text>
-        </TouchableOpacity>
-      </View>
     </SafeAreaView>
   );
 };
@@ -417,6 +434,44 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: '#ffffff',
+  },
+  pendingBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: '#fffbeb',
+    borderWidth: 1,
+    borderColor: '#fde68a',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 12,
+  },
+  pendingText: {
+    flex: 1,
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: '#92400e',
+    fontWeight: '600',
+  },
+  sessionNoticeBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: '#ebf5ff',
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 12,
+  },
+  sessionNoticeText: {
+    flex: 1,
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: '#004684',
+    fontWeight: '600',
   },
   topLogoBar: {
     height: 60,
@@ -429,7 +484,7 @@ const styles = StyleSheet.create({
   },
   logoImage: {
     height: 44,
-    width: Math.min(width * 0.65, 230),
+    maxWidth: 230,
   },
   gradientContainer: {
     flex: 1,
@@ -455,6 +510,9 @@ const styles = StyleSheet.create({
     paddingVertical: 18,
   },
   card: {
+    width: '100%',
+    maxWidth: UI_LAYOUT.authCardMaxWidth,
+    alignSelf: 'center',
     backgroundColor: '#ffffff',
     borderRadius: 18,
     overflow: 'hidden',
@@ -737,32 +795,6 @@ const styles = StyleSheet.create({
     color: '#0056A2',
     textAlign: 'center',
     marginTop: 1,
-  },
-  bottomTabBar: {
-    height: 56,
-    backgroundColor: '#ffffff',
-    borderTopWidth: 1,
-    borderTopColor: '#e2e8f0',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
-    paddingBottom: 4,
-  },
-  tabItem: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 4,
-    flex: 1,
-  },
-  tabLabel: {
-    fontSize: 10,
-    color: '#64748b',
-    marginTop: 2,
-    fontWeight: '500',
-  },
-  tabLabelActive: {
-    color: '#0056A2',
-    fontWeight: '700',
   },
 });
 

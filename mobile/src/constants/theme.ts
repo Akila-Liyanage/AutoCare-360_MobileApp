@@ -1,69 +1,74 @@
+import { UI_COLORS, UI_ELEVATION, UI_SPACING, UI_TYPOGRAPHY } from '../components/ui/tokens';
+
 /**
  * AutoCare 360 Official Brand Theme
- * Matching Web App & Figma Specification
+ * Backed by the consolidated design tokens in `src/components/ui/tokens.ts`
+ * so all legacy `THEME.*` consumers share one single source of truth.
  */
 export const THEME = {
   colors: {
     // Official Brand Palette
-    primary: '#0056A2',
-    primaryHover: '#004684',
+    primary: UI_COLORS.primary,
+    primaryHover: UI_COLORS.primaryHover,
     primaryLight: '#e8f4fc',
     primaryGlow: 'rgba(0, 86, 162, 0.15)',
 
-    green: '#50B748',
+    green: UI_COLORS.success,
     greenHover: '#439d3c',
     greenLight: '#effcf0',
 
-    cyan: '#00B4EB',
+    cyan: UI_COLORS.accent,
     cyanHover: '#009ecd',
     cyanLight: '#e6f9fd',
 
-    white: '#FFFFFF',
+    white: UI_COLORS.surface,
 
     // Gradients
-    gradientCyanStart: '#00B4EB',
+    gradientCyanStart: UI_COLORS.accent,
     gradientCyanMid: '#0d9488',
     gradientGreenEnd: '#10b981',
 
     // Neutrals
-    background: '#f8fafc',
-    surface: '#ffffff',
-    card: '#ffffff',
-    cardBorder: '#e2e8f0',
+    background: UI_COLORS.background,
+    surface: UI_COLORS.surface,
+    card: UI_COLORS.surface,
+    cardBorder: UI_COLORS.border,
 
-    textPrimary: '#0f172a',
-    textSecondary: '#475569',
-    textMuted: '#64748b',
-    textLight: '#94a3b8',
+    textPrimary: UI_COLORS.textPrimary,
+    textSecondary: UI_COLORS.textSecondary,
+    textMuted: UI_COLORS.textMuted,
+    textLight: UI_COLORS.placeholder,
 
-    inputBg: '#ffffff',
-    inputBorder: '#cbd5e1',
-    inputBorderFocus: '#0056A2',
+    inputBg: UI_COLORS.surface,
+    inputBorder: UI_COLORS.inputBorder,
+    inputBorderFocus: UI_COLORS.primary,
 
     // Functional
     success: '#16a34a',
-    successSurface: '#f0fdf4',
+    successSurface: UI_COLORS.successSoft,
     warning: '#f59e0b',
-    warningSurface: '#fffbeb',
-    error: '#dc2626',
-    errorSurface: '#fef2f2',
-    errorBorder: '#fecaca',
+    warningSurface: UI_COLORS.warningSoft,
+    error: UI_COLORS.danger,
+    errorSurface: UI_COLORS.dangerSoft,
+    errorBorder: UI_COLORS.dangerBorder,
   },
   spacing: {
-    xs: 4,
-    sm: 8,
-    md: 16,
-    lg: 24,
-    xl: 32,
+    xs: UI_SPACING.xs,
+    sm: UI_SPACING.sm,
+    md: UI_SPACING.lg,
+    lg: UI_SPACING.xl,
+    xl: UI_SPACING.xxl,
     xxl: 40,
   },
   borderRadius: {
     sm: 6,
     md: 8,
-    lg: 16,
+    lg: UI_SPACING.cardRadius,
     card: 20,
     full: 9999,
   },
+  typography: UI_TYPOGRAPHY,
+  elevation: UI_ELEVATION,
 };
 
 export default THEME;
