@@ -1,18 +1,37 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
+  Image,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
   StyleSheet,
   Text,
-  View,
   TextInput,
   TouchableOpacity,
-  ScrollView,
-  Image,
+  View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { VehicleItem } from './VehiclesScreen';
+import { vehiclesService } from '../services/vehicles.service';
+import { sharingService } from '../services/sharing.service';
+import { ApiError } from '../types/api.types';
+import {
+  ShareLinkCreateResult,
+  vehicleToVehicleItem,
+} from '../types/domain.types';
+import {
+  buildCreateShareLinkPayload,
+  createSingleFlightShareSubmitter,
+  parseRecordScopeSelection,
+  SHARE_EXPIRY_OPTIONS,
+  SHARE_PURPOSE_OPTIONS,
+} from '../utils/sharing';
+import { InlineNotice, NotificationBellButton } from '../components/ui';
 
 export type QrConfigData = {
+  vehicleId: string;
   purpose: string;
   vehicle: string;
   selectedRecords: string;
@@ -25,11 +44,16 @@ export type QrConfigData = {
 export interface QrConfigureScreenProps {
   selectedVehicle?: VehicleItem | null;
   vehicles?: VehicleItem[];
+  unreadNotificationsCount?: number;
   initialDraft?: QrConfigData | null;
+  onVehiclesLoaded?: (vehicles: VehicleItem[]) => void;
   onBackPress?: (currentDraft: QrConfigData) => void;
   onNotificationsPress?: () => void;
   onMenuPress?: () => void;
-  onContinuePress?: (data: QrConfigData) => void;
+  onContinuePress?: (
+    data: QrConfigData,
+    created: ShareLinkCreateResult
+  ) => void;
   onSaveDraftPress?: (draft: QrConfigData) => void;
   onHomePress?: () => void;
   onVehiclesPress?: () => void;
@@ -39,28 +63,17 @@ export interface QrConfigureScreenProps {
 
 type ValidationErrors = Partial<
   Record<
-    'purpose' | 'vehicle' | 'selectedRecords' | 'expiresIn' | 'maxScans',
+    'purpose' | 'vehicleId' | 'selectedRecords' | 'expiresIn' | 'maxScans',
     string
   >
 >;
 
-const DEFAULT_VEHICLE_LABEL = 'WP ABC-1234 · Toyota Aqua';
-
-const PURPOSE_OPTIONS: string[] = [
-  'Insurance inspection',
-  'Vehicle verification',
-  'Service review',
-  'Ownership verification',
-];
-
 const RECORD_SCOPE_OPTIONS: string[] = [
-  '21 Sep service · 15 May service · emissions report',
-  'Complete service history',
-  'Latest verified service only',
-  'Maintenance + emissions records',
+  'Service history & verified documents',
+  'Service history only',
+  'Verified documents only',
+  'Full read-only passport',
 ];
-
-const EXPIRY_OPTIONS: string[] = ['24 hours', '48 hours', '72 hours', '7 days'];
 
 function formatOwnerVehicleLabel(vehicle: VehicleItem): string {
   return `${vehicle.registration} · ${vehicle.name}`;
@@ -73,7 +86,9 @@ function isPositiveInteger(raw: string): boolean {
 export const QrConfigureScreen: React.FC<QrConfigureScreenProps> = ({
   selectedVehicle,
   vehicles = [],
+  unreadNotificationsCount = 0,
   initialDraft,
+  onVehiclesLoaded,
   onBackPress,
   onNotificationsPress,
   onMenuPress,
@@ -84,35 +99,35 @@ export const QrConfigureScreen: React.FC<QrConfigureScreenProps> = ({
   onSharingPress,
   onHealthPress,
 }) => {
-  const vehicleOptions = useMemo(() => {
-    const list: string[] = [DEFAULT_VEHICLE_LABEL];
-    if (selectedVehicle) {
-      const selectedLabel = formatOwnerVehicleLabel(selectedVehicle);
-      if (!list.includes(selectedLabel)) {
-        list.unshift(selectedLabel);
-      }
-    }
-    vehicles.forEach((v) => {
-      const label = formatOwnerVehicleLabel(v);
-      if (!list.includes(label)) {
-        list.push(label);
-      }
-    });
-    return list;
-  }, [selectedVehicle, vehicles]);
-
-  const initialVehicle =
-    initialDraft?.vehicle ||
-    (selectedVehicle
-      ? formatOwnerVehicleLabel(selectedVehicle)
-      : DEFAULT_VEHICLE_LABEL);
-
-  const [purpose, setPurpose] = useState<string>(
-    initialDraft?.purpose ?? PURPOSE_OPTIONS[0]
+  const [ownerVehicles, setOwnerVehicles] = useState<VehicleItem[]>(vehicles);
+  const [loadingVehicles, setLoadingVehicles] = useState<boolean>(
+    vehicles.length === 0
   );
-  const [vehicle, setVehicle] = useState<string>(initialVehicle);
+  const [vehiclesError, setVehiclesError] = useState<string | null>(null);
+
+  const initialVehObj =
+    (initialDraft?.vehicleId
+      ? vehicles.find((v) => v.id === initialDraft.vehicleId)
+      : undefined) ||
+    selectedVehicle ||
+    vehicles[0] ||
+    null;
+
+  const [vehicleId, setVehicleId] = useState<string>(
+    initialDraft?.vehicleId || initialVehObj?.id || ''
+  );
+  const [vehicle, setVehicle] = useState<string>(
+    initialDraft?.vehicle ||
+      (initialVehObj ? formatOwnerVehicleLabel(initialVehObj) : '')
+  );
+  const [purpose, setPurpose] = useState<string>(
+    initialDraft?.purpose ?? SHARE_PURPOSE_OPTIONS[0]
+  );
   const [selectedRecords, setSelectedRecords] = useState<string>(
-    initialDraft?.selectedRecords ?? RECORD_SCOPE_OPTIONS[0]
+    initialDraft?.selectedRecords &&
+      RECORD_SCOPE_OPTIONS.includes(initialDraft.selectedRecords)
+      ? initialDraft.selectedRecords
+      : RECORD_SCOPE_OPTIONS[0]
   );
   const [expiresIn, setExpiresIn] = useState<string>(
     initialDraft?.expiresIn ?? '48 hours'
@@ -120,18 +135,59 @@ export const QrConfigureScreen: React.FC<QrConfigureScreenProps> = ({
   const [maxScans, setMaxScans] = useState<string>(
     initialDraft?.maxScans ?? '10'
   );
-  const [requireViewerName, setRequireViewerName] = useState<boolean>(
-    initialDraft?.requireViewerName ?? true
-  );
-  const [requireOtp, setRequireOtp] = useState<boolean>(
-    initialDraft?.requireOtp ?? true
-  );
 
   const [openDropdown, setOpenDropdown] = useState<
     'purpose' | 'vehicle' | 'records' | 'expiry' | null
   >(null);
   const [errors, setErrors] = useState<ValidationErrors>({});
   const [draftSaved, setDraftSaved] = useState<boolean>(false);
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [timedOutWarning, setTimedOutWarning] = useState<string | null>(null);
+  const submitterRef = useRef(
+    createSingleFlightShareSubmitter<ShareLinkCreateResult>()
+  );
+
+  const loadVehicles = useCallback(async () => {
+    setLoadingVehicles(true);
+    setVehiclesError(null);
+    try {
+      const apiVehicles = await vehiclesService.getVehicles();
+      const mapped = apiVehicles.map(vehicleToVehicleItem);
+      setOwnerVehicles(mapped);
+      onVehiclesLoaded?.(mapped);
+      if (!vehicleId && mapped.length > 0) {
+        const chosen =
+          (selectedVehicle
+            ? mapped.find((v) => v.id === selectedVehicle.id)
+            : undefined) || mapped[0];
+        setVehicleId(chosen.id);
+        setVehicle(formatOwnerVehicleLabel(chosen));
+      }
+    } catch (err) {
+      setVehiclesError(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to load your registered vehicles.'
+      );
+    } finally {
+      setLoadingVehicles(false);
+    }
+  }, [onVehiclesLoaded, selectedVehicle, vehicleId]);
+
+  useEffect(() => {
+    if (vehicles.length > 0) {
+      setOwnerVehicles(vehicles);
+      setLoadingVehicles(false);
+      if (!vehicleId) {
+        const chosen = selectedVehicle || vehicles[0];
+        setVehicleId(chosen.id);
+        setVehicle(formatOwnerVehicleLabel(chosen));
+      }
+    } else {
+      loadVehicles();
+    }
+  }, [vehicles, selectedVehicle, vehicleId, loadVehicles]);
 
   const validMaxScans = isPositiveInteger(maxScans) ? maxScans.trim() : null;
 
@@ -145,13 +201,14 @@ export const QrConfigureScreen: React.FC<QrConfigureScreenProps> = ({
   };
 
   const buildPayload = (): QrConfigData => ({
+    vehicleId: vehicleId.trim(),
     purpose: purpose.trim(),
     vehicle: vehicle.trim(),
     selectedRecords: selectedRecords.trim(),
     expiresIn: expiresIn.trim(),
     maxScans: maxScans.trim(),
-    requireViewerName,
-    requireOtp,
+    requireViewerName: false,
+    requireOtp: false,
   });
 
   const validateForm = (): boolean => {
@@ -160,8 +217,8 @@ export const QrConfigureScreen: React.FC<QrConfigureScreenProps> = ({
     if (!purpose.trim()) {
       nextErrors.purpose = 'Please select a QR purpose.';
     }
-    if (!vehicle.trim()) {
-      nextErrors.vehicle = 'Please select a vehicle.';
+    if (!vehicleId.trim()) {
+      nextErrors.vehicleId = 'Please select one of your registered vehicles.';
     }
     if (!selectedRecords.trim()) {
       nextErrors.selectedRecords = 'Please select a record scope.';
@@ -179,12 +236,58 @@ export const QrConfigureScreen: React.FC<QrConfigureScreenProps> = ({
     return Object.keys(nextErrors).length === 0;
   };
 
-  const handleGenerateQr = () => {
+  const handleGenerateQr = async () => {
     setOpenDropdown(null);
-    if (!validateForm()) {
+    if (submitting || submitterRef.current.isInFlight()) return;
+    if (!validateForm()) return;
+
+    const configPayload = buildPayload();
+    setSubmitting(true);
+    setSubmitError(null);
+    setTimedOutWarning(null);
+
+    const { permissionLevel, allowedSections } = parseRecordScopeSelection(
+      configPayload.selectedRecords
+    );
+    const parsedMaxScans = Number(configPayload.maxScans);
+
+    const requestPayload = buildCreateShareLinkPayload({
+      vehicleId: configPayload.vehicleId,
+      purpose: configPayload.purpose || 'QR Vehicle Verification',
+      permissionLevel,
+      allowedSections,
+      expiresIn: configPayload.expiresIn,
+      maxViews:
+        Number.isFinite(parsedMaxScans) && parsedMaxScans >= 1
+          ? parsedMaxScans
+          : undefined,
+    });
+
+    const outcome = await submitterRef.current.submit(() =>
+      sharingService.createShareLink(requestPayload)
+    );
+
+    setSubmitting(false);
+
+    if (outcome.status === 'skipped_in_flight') return;
+
+    if (outcome.status === 'timeout_ambiguous') {
+      setTimedOutWarning(
+        outcome.errorMessage ||
+          'Request timed out — check Secure Sharing Hub before generating another QR.'
+      );
       return;
     }
-    onContinuePress?.(buildPayload());
+
+    if (outcome.status === 'error' || !outcome.data) {
+      setSubmitError(
+        outcome.errorMessage ||
+          'Unable to generate QR share link right now. Please try again.'
+      );
+      return;
+    }
+
+    onContinuePress?.(configPayload, outcome.data);
   };
 
   const handleSaveDraft = () => {
@@ -195,7 +298,7 @@ export const QrConfigureScreen: React.FC<QrConfigureScreenProps> = ({
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* 1. HEADER */}
+      {/* HEADER */}
       <View style={styles.headerBar}>
         <Image
           source={require('../../assets/autocare-logo.png')}
@@ -206,16 +309,10 @@ export const QrConfigureScreen: React.FC<QrConfigureScreenProps> = ({
         />
 
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
             onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
-          </TouchableOpacity>
-
+          />
           <TouchableOpacity
             style={styles.headerIconButton}
             onPress={() => onMenuPress?.()}
@@ -227,175 +324,112 @@ export const QrConfigureScreen: React.FC<QrConfigureScreenProps> = ({
         </View>
       </View>
 
-      {/* SCROLLABLE BODY */}
-      <ScrollView
-        style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
+      <KeyboardAvoidingView
+        style={styles.flexOne}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
-        {/* 2. BACK + PAGE INTRO */}
-        <TouchableOpacity
-          style={styles.backButton}
-          onPress={() => onBackPress?.(buildPayload())}
-          activeOpacity={0.7}
-          accessibilityLabel="Back to Secure Sharing Hub"
+        <ScrollView
+          style={styles.scrollView}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
         >
-          <Ionicons name="chevron-back" size={18} color="#0056A2" />
-          <Text style={styles.backButtonText}>Back</Text>
-        </TouchableOpacity>
-
-        <View style={styles.pageIntro}>
-          <Text style={styles.eyebrow}>BR-5 · QR SHARING</Text>
-          <Text style={styles.pageTitle}>Configure QR access</Text>
-          <Text style={styles.pageSubtitle}>
-            Create a protected QR code for temporary access to selected vehicle
-            records.
-          </Text>
-        </View>
-
-        {/* 3. QR PURPOSE CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="qr-code-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>QR purpose</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          <Text style={styles.fieldLabel}>PURPOSE</Text>
           <TouchableOpacity
-            style={[
-              styles.selectorBox,
-              errors.purpose ? styles.inputErrorBorder : null,
-            ]}
-            onPress={() =>
-              setOpenDropdown((prev) => (prev === 'purpose' ? null : 'purpose'))
-            }
-            activeOpacity={0.8}
-            accessibilityLabel="Select QR purpose"
+            style={styles.backButton}
+            onPress={() => onBackPress?.(buildPayload())}
+            activeOpacity={0.7}
+            accessibilityLabel="Back to Secure Sharing Hub"
           >
-            <Text style={styles.selectorText} numberOfLines={1}>
-              {purpose}
-            </Text>
-            <Ionicons
-              name={openDropdown === 'purpose' ? 'chevron-up' : 'chevron-down'}
-              size={18}
-              color="#64748b"
-            />
+            <Ionicons name="chevron-back" size={18} color="#0056A2" />
+            <Text style={styles.backButtonText}>Back</Text>
           </TouchableOpacity>
-          {errors.purpose ? (
-            <Text style={styles.errorText}>{errors.purpose}</Text>
-          ) : null}
 
-          {openDropdown === 'purpose' ? (
-            <View style={styles.dropdownMenu}>
-              {PURPOSE_OPTIONS.map((option, idx) => {
-                const isSelected = option === purpose;
-                return (
-                  <TouchableOpacity
-                    key={option}
-                    style={[
-                      styles.dropdownOption,
-                      idx < PURPOSE_OPTIONS.length - 1
-                        ? styles.dropdownOptionBorder
-                        : null,
-                      isSelected ? styles.dropdownOptionSelected : null,
-                    ]}
-                    onPress={() => {
-                      setPurpose(option);
-                      setOpenDropdown(null);
-                      setDraftSaved(false);
-                      clearFieldError('purpose');
-                    }}
-                    activeOpacity={0.75}
-                  >
-                    <Text
-                      style={[
-                        styles.dropdownOptionText,
-                        isSelected ? styles.dropdownOptionTextSelected : null,
-                      ]}
-                    >
-                      {option}
-                    </Text>
-                    {isSelected ? (
-                      <Ionicons name="checkmark" size={17} color="#0056A2" />
-                    ) : null}
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          ) : null}
-        </View>
-
-        {/* 4. VEHICLE & RECORDS CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="car-sport-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Vehicle &amp; records</Text>
+          <View style={styles.pageIntro}>
+            <Text style={styles.eyebrow}>BR-5 · QR SHARING</Text>
+            <Text style={styles.pageTitle}>Configure QR access</Text>
+            <Text style={styles.pageSubtitle}>
+              Create a protected QR code for temporary read-only access to
+              selected vehicle records.
+            </Text>
           </View>
 
-          <View style={styles.divider} />
+          {vehiclesError ? (
+            <InlineNotice
+              tone="error"
+              message={vehiclesError}
+              actionLabel="Retry"
+              onAction={loadVehicles}
+            />
+          ) : null}
 
-          {/* VEHICLE */}
-          <View style={styles.fieldGroup}>
-            <Text style={styles.fieldLabel}>VEHICLE</Text>
+          {/* QR PURPOSE CARD */}
+          <View style={styles.card}>
+            <View style={styles.cardHeaderRow}>
+              <View style={styles.cardIconBox}>
+                <Ionicons name="qr-code-outline" size={17} color="#0056A2" />
+              </View>
+              <Text style={styles.cardTitle}>QR purpose</Text>
+            </View>
+
+            <View style={styles.divider} />
+
+            <Text style={styles.fieldLabel}>PURPOSE</Text>
             <TouchableOpacity
               style={[
                 styles.selectorBox,
-                errors.vehicle ? styles.inputErrorBorder : null,
+                errors.purpose ? styles.inputErrorBorder : null,
               ]}
               onPress={() =>
                 setOpenDropdown((prev) =>
-                  prev === 'vehicle' ? null : 'vehicle'
+                  prev === 'purpose' ? null : 'purpose'
                 )
               }
               activeOpacity={0.8}
-              accessibilityLabel="Select vehicle"
+              accessibilityLabel="Select QR purpose"
             >
               <Text style={styles.selectorText} numberOfLines={1}>
-                {vehicle}
+                {purpose}
               </Text>
               <Ionicons
-                name={openDropdown === 'vehicle' ? 'chevron-up' : 'chevron-down'}
+                name={
+                  openDropdown === 'purpose' ? 'chevron-up' : 'chevron-down'
+                }
                 size={18}
                 color="#64748b"
               />
             </TouchableOpacity>
-            {errors.vehicle ? (
-              <Text style={styles.errorText}>{errors.vehicle}</Text>
+            {errors.purpose ? (
+              <Text style={styles.errorText}>{errors.purpose}</Text>
             ) : null}
 
-            {openDropdown === 'vehicle' ? (
+            {openDropdown === 'purpose' ? (
               <View style={styles.dropdownMenu}>
-                {vehicleOptions.map((option, idx) => {
-                  const isSelected = option === vehicle;
+                {SHARE_PURPOSE_OPTIONS.map((option, idx) => {
+                  const isSelected = option === purpose;
                   return (
                     <TouchableOpacity
                       key={option}
                       style={[
                         styles.dropdownOption,
-                        idx < vehicleOptions.length - 1
+                        idx < SHARE_PURPOSE_OPTIONS.length - 1
                           ? styles.dropdownOptionBorder
                           : null,
                         isSelected ? styles.dropdownOptionSelected : null,
                       ]}
                       onPress={() => {
-                        setVehicle(option);
+                        setPurpose(option);
                         setOpenDropdown(null);
                         setDraftSaved(false);
-                        clearFieldError('vehicle');
+                        clearFieldError('purpose');
                       }}
                       activeOpacity={0.75}
                     >
                       <Text
                         style={[
                           styles.dropdownOptionText,
-                          isSelected ? styles.dropdownOptionTextSelected : null,
+                          isSelected
+                            ? styles.dropdownOptionTextSelected
+                            : null,
                         ]}
                       >
                         {option}
@@ -410,360 +444,405 @@ export const QrConfigureScreen: React.FC<QrConfigureScreenProps> = ({
             ) : null}
           </View>
 
-          {/* SELECTED RECORDS */}
-          <View style={styles.fieldGroupLast}>
-            <Text style={styles.fieldLabel}>SELECTED RECORDS</Text>
-            <TouchableOpacity
-              style={[
-                styles.selectorBox,
-                errors.selectedRecords ? styles.inputErrorBorder : null,
-              ]}
-              onPress={() =>
-                setOpenDropdown((prev) =>
-                  prev === 'records' ? null : 'records'
-                )
-              }
-              activeOpacity={0.8}
-              accessibilityLabel="Select record scope"
-            >
-              <Text style={styles.selectorText}>{selectedRecords}</Text>
-              <Ionicons
-                name={openDropdown === 'records' ? 'chevron-up' : 'chevron-down'}
-                size={18}
-                color="#64748b"
-              />
-            </TouchableOpacity>
-            {errors.selectedRecords ? (
-              <Text style={styles.errorText}>{errors.selectedRecords}</Text>
-            ) : null}
-
-            {openDropdown === 'records' ? (
-              <View style={styles.dropdownMenu}>
-                {RECORD_SCOPE_OPTIONS.map((option, idx) => {
-                  const isSelected = option === selectedRecords;
-                  return (
-                    <TouchableOpacity
-                      key={option}
-                      style={[
-                        styles.dropdownOption,
-                        idx < RECORD_SCOPE_OPTIONS.length - 1
-                          ? styles.dropdownOptionBorder
-                          : null,
-                        isSelected ? styles.dropdownOptionSelected : null,
-                      ]}
-                      onPress={() => {
-                        setSelectedRecords(option);
-                        setOpenDropdown(null);
-                        setDraftSaved(false);
-                        clearFieldError('selectedRecords');
-                      }}
-                      activeOpacity={0.75}
-                    >
-                      <Text
-                        style={[
-                          styles.dropdownOptionText,
-                          isSelected ? styles.dropdownOptionTextSelected : null,
-                        ]}
-                      >
-                        {option}
-                      </Text>
-                      {isSelected ? (
-                        <Ionicons name="checkmark" size={17} color="#0056A2" />
-                      ) : null}
-                    </TouchableOpacity>
-                  );
-                })}
+          {/* VEHICLE & RECORDS CARD */}
+          <View style={styles.card}>
+            <View style={styles.cardHeaderRow}>
+              <View style={styles.cardIconBox}>
+                <Ionicons name="car-sport-outline" size={17} color="#0056A2" />
               </View>
-            ) : null}
-          </View>
-        </View>
-
-        {/* 5. ACCESS DURATION CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="time-outline" size={17} color="#0056A2" />
+              <Text style={styles.cardTitle}>Vehicle &amp; records</Text>
             </View>
-            <Text style={styles.cardTitle}>Access duration</Text>
-          </View>
 
-          <View style={styles.divider} />
+            <View style={styles.divider} />
 
-          {/* EXPIRES IN */}
-          <View style={styles.fieldGroup}>
-            <Text style={styles.fieldLabel}>EXPIRES IN</Text>
-            <TouchableOpacity
-              style={[
-                styles.selectorBox,
-                errors.expiresIn ? styles.inputErrorBorder : null,
-              ]}
-              onPress={() =>
-                setOpenDropdown((prev) => (prev === 'expiry' ? null : 'expiry'))
-              }
-              activeOpacity={0.8}
-              accessibilityLabel="Select expiry duration"
-            >
-              <Text style={styles.selectorText}>{expiresIn}</Text>
-              <Ionicons
-                name={openDropdown === 'expiry' ? 'chevron-up' : 'chevron-down'}
-                size={18}
-                color="#64748b"
-              />
-            </TouchableOpacity>
-            {errors.expiresIn ? (
-              <Text style={styles.errorText}>{errors.expiresIn}</Text>
-            ) : null}
+            <View style={styles.fieldGroup}>
+              <Text style={styles.fieldLabel}>VEHICLE</Text>
+              {loadingVehicles ? (
+                <View style={styles.loadingRow}>
+                  <ActivityIndicator size="small" color="#0056A2" />
+                  <Text style={styles.loadingText}>Loading your vehicles...</Text>
+                </View>
+              ) : ownerVehicles.length === 0 ? (
+                <InlineNotice
+                  tone="warning"
+                  message="No vehicles found. Register a vehicle before generating a QR code."
+                />
+              ) : (
+                <>
+                  <TouchableOpacity
+                    style={[
+                      styles.selectorBox,
+                      errors.vehicleId ? styles.inputErrorBorder : null,
+                    ]}
+                    onPress={() =>
+                      setOpenDropdown((prev) =>
+                        prev === 'vehicle' ? null : 'vehicle'
+                      )
+                    }
+                    activeOpacity={0.8}
+                    accessibilityLabel="Select vehicle"
+                  >
+                    <Text style={styles.selectorText} numberOfLines={1}>
+                      {vehicle || 'Select a vehicle'}
+                    </Text>
+                    <Ionicons
+                      name={
+                        openDropdown === 'vehicle'
+                          ? 'chevron-up'
+                          : 'chevron-down'
+                      }
+                      size={18}
+                      color="#64748b"
+                    />
+                  </TouchableOpacity>
+                  {openDropdown === 'vehicle' ? (
+                    <View style={styles.dropdownMenu}>
+                      {ownerVehicles.map((item, idx) => {
+                        const optionLabel = formatOwnerVehicleLabel(item);
+                        const isSelected = item.id === vehicleId;
+                        return (
+                          <TouchableOpacity
+                            key={item.id}
+                            style={[
+                              styles.dropdownOption,
+                              idx < ownerVehicles.length - 1
+                                ? styles.dropdownOptionBorder
+                                : null,
+                              isSelected ? styles.dropdownOptionSelected : null,
+                            ]}
+                            onPress={() => {
+                              setVehicleId(item.id);
+                              setVehicle(optionLabel);
+                              setOpenDropdown(null);
+                              setDraftSaved(false);
+                              clearFieldError('vehicleId');
+                            }}
+                            activeOpacity={0.75}
+                          >
+                            <Text
+                              style={[
+                                styles.dropdownOptionText,
+                                isSelected
+                                  ? styles.dropdownOptionTextSelected
+                                  : null,
+                              ]}
+                            >
+                              {optionLabel}
+                            </Text>
+                            {isSelected ? (
+                              <Ionicons
+                                name="checkmark"
+                                size={17}
+                                color="#0056A2"
+                              />
+                            ) : null}
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  ) : null}
+                </>
+              )}
+              {errors.vehicleId ? (
+                <Text style={styles.errorText}>{errors.vehicleId}</Text>
+              ) : null}
+            </View>
 
-            {openDropdown === 'expiry' ? (
-              <View style={styles.dropdownMenu}>
-                {EXPIRY_OPTIONS.map((option, idx) => {
-                  const isSelected = option === expiresIn;
-                  return (
-                    <TouchableOpacity
-                      key={option}
-                      style={[
-                        styles.dropdownOption,
-                        idx < EXPIRY_OPTIONS.length - 1
-                          ? styles.dropdownOptionBorder
-                          : null,
-                        isSelected ? styles.dropdownOptionSelected : null,
-                      ]}
-                      onPress={() => {
-                        setExpiresIn(option);
-                        setOpenDropdown(null);
-                        setDraftSaved(false);
-                        clearFieldError('expiresIn');
-                      }}
-                      activeOpacity={0.75}
-                    >
-                      <Text
-                        style={[
-                          styles.dropdownOptionText,
-                          isSelected ? styles.dropdownOptionTextSelected : null,
-                        ]}
-                      >
-                        {option}
-                      </Text>
-                      {isSelected ? (
-                        <Ionicons name="checkmark" size={17} color="#0056A2" />
-                      ) : null}
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            ) : null}
-          </View>
-
-          {/* MAXIMUM SCANS */}
-          <View style={styles.fieldGroupLast}>
-            <Text style={styles.fieldLabel}>MAXIMUM SCANS</Text>
-            <View
-              style={[
-                styles.inputBox,
-                errors.maxScans ? styles.inputErrorBorder : null,
-              ]}
-            >
-              <Ionicons
-                name="scan-outline"
-                size={16}
-                color="#64748b"
-                style={styles.inputIcon}
-              />
-              <TextInput
-                style={styles.textInput}
-                value={maxScans}
-                onChangeText={(text) => {
-                  setMaxScans(text);
-                  setDraftSaved(false);
-                  if (text.trim() && !isPositiveInteger(text)) {
-                    setErrors((prev) => ({
-                      ...prev,
-                      maxScans: 'Enter a positive whole number (e.g. 10).',
-                    }));
-                  } else {
-                    clearFieldError('maxScans');
+            <View style={styles.fieldGroupLast}>
+              <Text style={styles.fieldLabel}>RECORD SCOPE</Text>
+              <TouchableOpacity
+                style={[
+                  styles.selectorBox,
+                  errors.selectedRecords ? styles.inputErrorBorder : null,
+                ]}
+                onPress={() =>
+                  setOpenDropdown((prev) =>
+                    prev === 'records' ? null : 'records'
+                  )
+                }
+                activeOpacity={0.8}
+                accessibilityLabel="Select record scope"
+              >
+                <Text style={styles.selectorText}>{selectedRecords}</Text>
+                <Ionicons
+                  name={
+                    openDropdown === 'records' ? 'chevron-up' : 'chevron-down'
                   }
-                }}
-                keyboardType="number-pad"
-                placeholder="10"
-                placeholderTextColor="#94a3b8"
-                accessibilityLabel="Maximum scans"
-              />
+                  size={18}
+                  color="#64748b"
+                />
+              </TouchableOpacity>
+              {errors.selectedRecords ? (
+                <Text style={styles.errorText}>{errors.selectedRecords}</Text>
+              ) : null}
+
+              {openDropdown === 'records' ? (
+                <View style={styles.dropdownMenu}>
+                  {RECORD_SCOPE_OPTIONS.map((option, idx) => {
+                    const isSelected = option === selectedRecords;
+                    return (
+                      <TouchableOpacity
+                        key={option}
+                        style={[
+                          styles.dropdownOption,
+                          idx < RECORD_SCOPE_OPTIONS.length - 1
+                            ? styles.dropdownOptionBorder
+                            : null,
+                          isSelected ? styles.dropdownOptionSelected : null,
+                        ]}
+                        onPress={() => {
+                          setSelectedRecords(option);
+                          setOpenDropdown(null);
+                          setDraftSaved(false);
+                          clearFieldError('selectedRecords');
+                        }}
+                        activeOpacity={0.75}
+                      >
+                        <Text
+                          style={[
+                            styles.dropdownOptionText,
+                            isSelected
+                              ? styles.dropdownOptionTextSelected
+                              : null,
+                          ]}
+                        >
+                          {option}
+                        </Text>
+                        {isSelected ? (
+                          <Ionicons name="checkmark" size={17} color="#0056A2" />
+                        ) : null}
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              ) : null}
             </View>
-            {errors.maxScans ? (
-              <Text style={styles.errorText}>{errors.maxScans}</Text>
-            ) : (
-              <Text style={styles.helperText}>
-                QR automatically locks when this scan limit is reached.
-              </Text>
-            )}
           </View>
-        </View>
 
-        {/* 6. VIEWER VERIFICATION CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons
-                name="shield-checkmark-outline"
-                size={17}
-                color="#0056A2"
-              />
-            </View>
-            <Text style={styles.cardTitle}>Viewer verification</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          <TouchableOpacity
-            style={styles.toggleRow}
-            onPress={() => {
-              setRequireViewerName((prev) => !prev);
-              setDraftSaved(false);
-            }}
-            activeOpacity={0.8}
-            accessibilityRole="switch"
-            accessibilityState={{ checked: requireViewerName }}
-          >
-            <View style={styles.toggleTextCol}>
-              <Text style={styles.toggleTitle}>Require viewer name</Text>
+          {/* ACCESS DURATION CARD */}
+          <View style={styles.card}>
+            <View style={styles.cardHeaderRow}>
+              <View style={styles.cardIconBox}>
+                <Ionicons name="time-outline" size={17} color="#0056A2" />
+              </View>
+              <Text style={styles.cardTitle}>Access duration</Text>
             </View>
 
-            <View
-              style={[
-                styles.switchTrack,
-                requireViewerName ? styles.switchTrackOn : styles.switchTrackOff,
-              ]}
-            >
+            <View style={styles.divider} />
+
+            <View style={styles.fieldGroup}>
+              <Text style={styles.fieldLabel}>EXPIRES IN</Text>
+              <TouchableOpacity
+                style={[
+                  styles.selectorBox,
+                  errors.expiresIn ? styles.inputErrorBorder : null,
+                ]}
+                onPress={() =>
+                  setOpenDropdown((prev) =>
+                    prev === 'expiry' ? null : 'expiry'
+                  )
+                }
+                activeOpacity={0.8}
+                accessibilityLabel="Select expiry duration"
+              >
+                <Text style={styles.selectorText}>{expiresIn}</Text>
+                <Ionicons
+                  name={
+                    openDropdown === 'expiry' ? 'chevron-up' : 'chevron-down'
+                  }
+                  size={18}
+                  color="#64748b"
+                />
+              </TouchableOpacity>
+              {errors.expiresIn ? (
+                <Text style={styles.errorText}>{errors.expiresIn}</Text>
+              ) : null}
+
+              {openDropdown === 'expiry' ? (
+                <View style={styles.dropdownMenu}>
+                  {SHARE_EXPIRY_OPTIONS.map((option, idx) => {
+                    const isSelected = option === expiresIn;
+                    return (
+                      <TouchableOpacity
+                        key={option}
+                        style={[
+                          styles.dropdownOption,
+                          idx < SHARE_EXPIRY_OPTIONS.length - 1
+                            ? styles.dropdownOptionBorder
+                            : null,
+                          isSelected ? styles.dropdownOptionSelected : null,
+                        ]}
+                        onPress={() => {
+                          setExpiresIn(option);
+                          setOpenDropdown(null);
+                          setDraftSaved(false);
+                          clearFieldError('expiresIn');
+                        }}
+                        activeOpacity={0.75}
+                      >
+                        <Text
+                          style={[
+                            styles.dropdownOptionText,
+                            isSelected
+                              ? styles.dropdownOptionTextSelected
+                              : null,
+                          ]}
+                        >
+                          {option}
+                        </Text>
+                        {isSelected ? (
+                          <Ionicons name="checkmark" size={17} color="#0056A2" />
+                        ) : null}
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              ) : null}
+            </View>
+
+            <View style={styles.fieldGroupLast}>
+              <Text style={styles.fieldLabel}>MAXIMUM SCANS</Text>
               <View
                 style={[
-                  styles.switchThumb,
-                  requireViewerName ? styles.switchThumbOn : null,
+                  styles.inputBox,
+                  errors.maxScans ? styles.inputErrorBorder : null,
                 ]}
-              />
+              >
+                <Ionicons
+                  name="scan-outline"
+                  size={16}
+                  color="#64748b"
+                  style={styles.inputIcon}
+                />
+                <TextInput
+                  style={styles.textInput}
+                  value={maxScans}
+                  onChangeText={(text) => {
+                    setMaxScans(text);
+                    setDraftSaved(false);
+                    if (text.trim() && !isPositiveInteger(text)) {
+                      setErrors((prev) => ({
+                        ...prev,
+                        maxScans: 'Enter a positive whole number (e.g. 10).',
+                      }));
+                    } else {
+                      clearFieldError('maxScans');
+                    }
+                  }}
+                  keyboardType="number-pad"
+                  placeholder="10"
+                  placeholderTextColor="#94a3b8"
+                  accessibilityLabel="Maximum scans"
+                />
+              </View>
+              {errors.maxScans ? (
+                <Text style={styles.errorText}>{errors.maxScans}</Text>
+              ) : (
+                <Text style={styles.helperText}>
+                  QR automatically locks when this scan limit is reached.
+                </Text>
+              )}
             </View>
-          </TouchableOpacity>
+          </View>
 
-          <View style={styles.rowDivider} />
-
-          <TouchableOpacity
-            style={styles.toggleRow}
-            onPress={() => {
-              setRequireOtp((prev) => !prev);
-              setDraftSaved(false);
-            }}
-            activeOpacity={0.8}
-            accessibilityRole="switch"
-            accessibilityState={{ checked: requireOtp }}
-          >
-            <View style={styles.toggleTextCol}>
-              <Text style={styles.toggleTitle}>Require OTP verification</Text>
+          {/* SUMMARY CARD */}
+          <View style={styles.summaryCard}>
+            <View style={styles.cardHeaderSpread}>
+              <Text style={styles.cardTitle}>QR access summary</Text>
+              <View style={styles.protectedBadge}>
+                <Ionicons name="shield-checkmark" size={12} color="#15803d" />
+                <Text style={styles.protectedBadgeText}>Server-enforced</Text>
+              </View>
             </View>
 
-            <View
-              style={[
-                styles.switchTrack,
-                requireOtp ? styles.switchTrackOn : styles.switchTrackOff,
-              ]}
-            >
-              <View
-                style={[
-                  styles.switchThumb,
-                  requireOtp ? styles.switchThumbOn : null,
-                ]}
-              />
-            </View>
-          </TouchableOpacity>
+            <View style={styles.summaryDivider} />
 
-          <View style={styles.helperNoteBox}>
-            <Ionicons
-              name="information-circle-outline"
-              size={15}
-              color="#475569"
-              style={styles.helperNoteIcon}
+            <View style={styles.summaryList}>
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryLabel}>Purpose:</Text>
+                <Text style={styles.summaryValue}>{purpose || '—'}</Text>
+              </View>
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryLabel}>Vehicle:</Text>
+                <Text style={styles.summaryValue}>{vehicle || '—'}</Text>
+              </View>
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryLabel}>Scope:</Text>
+                <Text style={styles.summaryValue}>{selectedRecords}</Text>
+              </View>
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryLabel}>Expires:</Text>
+                <Text style={styles.summaryValue}>{expiresIn || '—'}</Text>
+              </View>
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryLabel}>Max views:</Text>
+                <Text style={styles.summaryValue}>
+                  {validMaxScans ? `${validMaxScans} maximum` : '—'}
+                </Text>
+              </View>
+            </View>
+          </View>
+
+          {timedOutWarning ? (
+            <InlineNotice
+              tone="warning"
+              message={timedOutWarning}
+              actionLabel="Check Sharing Hub"
+              onAction={() => onSharingPress?.()}
             />
-            <Text style={styles.helperNoteText}>
-              Identity checks apply every time the QR code is opened.
-            </Text>
-          </View>
-        </View>
-
-        {/* 7. QR ACCESS SUMMARY CARD */}
-        <View style={styles.summaryCard}>
-          <View style={styles.cardHeaderSpread}>
-            <Text style={styles.cardTitle}>QR access summary</Text>
-            <View style={styles.protectedBadge}>
-              <Ionicons name="shield-checkmark" size={12} color="#15803d" />
-              <Text style={styles.protectedBadgeText}>Protected</Text>
-            </View>
-          </View>
-
-          <View style={styles.summaryDivider} />
-
-          <View style={styles.summaryList}>
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryLabel}>Purpose:</Text>
-              <Text style={styles.summaryValue}>{purpose || '—'}</Text>
-            </View>
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryLabel}>Vehicle:</Text>
-              <Text style={styles.summaryValue}>{vehicle || '—'}</Text>
-            </View>
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryLabel}>Expires:</Text>
-              <Text style={styles.summaryValue}>{expiresIn || '—'}</Text>
-            </View>
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryLabel}>Scans:</Text>
-              <Text style={styles.summaryValue}>
-                {validMaxScans ? `${validMaxScans} maximum` : '—'}
-              </Text>
-            </View>
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryLabel}>Viewer name:</Text>
-              <Text style={styles.summaryValue}>
-                {requireViewerName ? 'Required' : 'Optional'}
-              </Text>
-            </View>
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryLabel}>OTP:</Text>
-              <Text style={styles.summaryValue}>
-                {requireOtp ? 'Required' : 'Off'}
-              </Text>
-            </View>
-          </View>
-        </View>
-
-        {/* 8. PRIMARY & SECONDARY ACTIONS */}
-        <View style={styles.actionsSection}>
-          <TouchableOpacity
-            style={styles.continueButton}
-            onPress={handleGenerateQr}
-            activeOpacity={0.85}
-          >
-            <Ionicons name="qr-code-outline" size={17} color="#ffffff" />
-            <Text style={styles.continueButtonText}>Generate QR</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.saveDraftButton}
-            onPress={handleSaveDraft}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="bookmark-outline" size={16} color="#0056A2" />
-            <Text style={styles.saveDraftButtonText}>Save draft</Text>
-          </TouchableOpacity>
-
-          {draftSaved ? (
-            <View style={styles.draftHintRow}>
-              <Ionicons name="checkmark-circle" size={14} color="#15803d" />
-              <Text style={styles.draftHintText}>Draft saved locally</Text>
-            </View>
           ) : null}
-        </View>
-      </ScrollView>
 
-      {/* 9. OWNER SHARING / HEALTH SUBMODULE BOTTOM NAV (SHARING ACTIVE) */}
+          {submitError ? (
+            <InlineNotice
+              tone="error"
+              message={submitError}
+              onDismiss={() => setSubmitError(null)}
+            />
+          ) : null}
+
+          {/* ACTIONS */}
+          <View style={styles.actionsSection}>
+            <TouchableOpacity
+              style={[
+                styles.continueButton,
+                ownerVehicles.length === 0 || submitting
+                  ? styles.disabledButton
+                  : null,
+              ]}
+              onPress={handleGenerateQr}
+              disabled={ownerVehicles.length === 0 || submitting}
+              activeOpacity={0.85}
+            >
+              {submitting ? (
+                <ActivityIndicator size="small" color="#ffffff" />
+              ) : (
+                <Ionicons name="qr-code-outline" size={17} color="#ffffff" />
+              )}
+              <Text style={styles.continueButtonText}>
+                {submitting ? 'Generating QR...' : 'Generate QR'}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.saveDraftButton}
+              onPress={handleSaveDraft}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="bookmark-outline" size={16} color="#0056A2" />
+              <Text style={styles.saveDraftButtonText}>Save draft</Text>
+            </TouchableOpacity>
+
+            {draftSaved ? (
+              <InlineNotice
+                tone="success"
+                message="QR draft saved for this session."
+              />
+            ) : null}
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+
+      {/* BOTTOM NAV */}
       <View style={styles.bottomTabBar}>
         <TouchableOpacity
           style={styles.tabItem}
@@ -814,6 +893,9 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#ffffff',
   },
+  flexOne: {
+    flex: 1,
+  },
   headerBar: {
     height: 58,
     backgroundColor: '#ffffff',
@@ -834,26 +916,14 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
     borderColor: '#e2e8f0',
     alignItems: 'center',
     justifyContent: 'center',
-    position: 'relative',
-  },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
   },
   scrollView: {
     flex: 1,
@@ -879,7 +949,7 @@ const styles = StyleSheet.create({
     color: '#0056A2',
   },
   pageIntro: {
-    marginBottom: 16,
+    marginBottom: 14,
   },
   eyebrow: {
     fontSize: 10.5,
@@ -894,12 +964,12 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#0f172a',
     letterSpacing: -0.3,
-    marginBottom: 5,
+    marginBottom: 6,
   },
   pageSubtitle: {
-    fontSize: 13,
-    lineHeight: 19,
+    fontSize: 13.5,
     color: '#475569',
+    lineHeight: 19,
   },
   card: {
     backgroundColor: '#ffffff',
@@ -908,25 +978,11 @@ const styles = StyleSheet.create({
     borderColor: '#e2e8f0',
     padding: 16,
     marginBottom: 14,
-    shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.03,
-    shadowRadius: 6,
-    elevation: 1,
-  },
-  summaryCard: {
-    backgroundColor: '#ffffff',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#bfdbfe',
-    padding: 16,
-    marginBottom: 16,
   },
   cardHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 9,
-    flexShrink: 1,
   },
   cardHeaderSpread: {
     flexDirection: 'row',
@@ -953,15 +1009,15 @@ const styles = StyleSheet.create({
     backgroundColor: '#f1f5f9',
     marginVertical: 13,
   },
-  rowDivider: {
-    height: 1,
-    backgroundColor: '#f1f5f9',
-    marginVertical: 12,
+  loadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 8,
   },
-  summaryDivider: {
-    height: 1,
-    backgroundColor: '#e2e8f0',
-    marginVertical: 12,
+  loadingText: {
+    fontSize: 13,
+    color: '#475569',
   },
   fieldGroup: {
     marginBottom: 13,
@@ -975,6 +1031,27 @@ const styles = StyleSheet.create({
     letterSpacing: 0.6,
     color: '#475569',
     marginBottom: 6,
+  },
+  inputBox: {
+    height: 46,
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  inputIcon: {
+    marginRight: 8,
+  },
+  textInput: {
+    flex: 1,
+    height: '100%',
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: '#0f172a',
+    padding: 0,
   },
   selectorBox: {
     minHeight: 46,
@@ -995,6 +1072,21 @@ const styles = StyleSheet.create({
     lineHeight: 19,
     fontWeight: '600',
     color: '#0f172a',
+  },
+  inputErrorBorder: {
+    borderColor: '#dc2626',
+    backgroundColor: '#fef2f2',
+  },
+  errorText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#dc2626',
+    marginTop: 5,
+  },
+  helperText: {
+    fontSize: 11.5,
+    color: '#64748b',
+    marginTop: 5,
   },
   dropdownMenu: {
     marginTop: 6,
@@ -1021,136 +1113,55 @@ const styles = StyleSheet.create({
   },
   dropdownOptionText: {
     flex: 1,
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: 13.5,
     fontWeight: '600',
-    color: '#0f172a',
+    color: '#334155',
   },
   dropdownOptionTextSelected: {
     color: '#0056A2',
     fontWeight: '700',
   },
-  inputBox: {
-    height: 46,
-    backgroundColor: '#f8fafc',
-    borderWidth: 1,
-    borderColor: '#cbd5e1',
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  inputIcon: {
-    marginRight: 8,
-  },
-  textInput: {
-    flex: 1,
-    height: '100%',
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#0f172a',
-    padding: 0,
-  },
-  inputErrorBorder: {
-    borderColor: '#dc2626',
-    backgroundColor: '#fef2f2',
-  },
-  errorText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: '#dc2626',
-    marginTop: 6,
-  },
-  helperText: {
-    fontSize: 11.5,
-    lineHeight: 16,
-    color: '#64748b',
-    marginTop: 6,
-  },
-  toggleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  toggleTextCol: {
-    flex: 1,
-    minWidth: 0,
-  },
-  toggleTitle: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#0f172a',
-  },
-  switchTrack: {
-    width: 46,
-    height: 26,
-    borderRadius: 13,
-    padding: 3,
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  switchTrackOn: {
-    backgroundColor: '#0056A2',
-  },
-  switchTrackOff: {
-    backgroundColor: '#cbd5e1',
-  },
-  switchThumb: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
+  summaryCard: {
     backgroundColor: '#ffffff',
-  },
-  switchThumbOn: {
-    alignSelf: 'flex-end',
-  },
-  helperNoteBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 7,
-    marginTop: 12,
-  },
-  helperNoteIcon: {
-    marginTop: 1,
-  },
-  helperNoteText: {
-    flex: 1,
-    fontSize: 11.5,
-    lineHeight: 16.5,
-    color: '#475569',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+    padding: 15,
+    marginBottom: 14,
   },
   protectedBadge: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 4,
     backgroundColor: '#f0fdf4',
     borderWidth: 1,
     borderColor: '#bbf7d0',
+    borderRadius: 999,
     paddingHorizontal: 9,
     paddingVertical: 3,
-    borderRadius: 999,
-    gap: 4,
-    flexShrink: 0,
   },
   protectedBadgeText: {
     fontSize: 11,
     fontWeight: '700',
     color: '#15803d',
   },
+  summaryDivider: {
+    height: 1,
+    backgroundColor: '#e2e8f0',
+    marginVertical: 11,
+  },
   summaryList: {
-    gap: 8,
+    gap: 7,
   },
   summaryRow: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
     justifyContent: 'space-between',
     gap: 10,
   },
   summaryLabel: {
     fontSize: 12.5,
-    fontWeight: '600',
     color: '#64748b',
-    flexShrink: 0,
+    fontWeight: '500',
   },
   summaryValue: {
     fontSize: 13,
@@ -1161,57 +1172,44 @@ const styles = StyleSheet.create({
   },
   actionsSection: {
     gap: 10,
-    marginBottom: 4,
   },
   continueButton: {
-    height: 48,
     backgroundColor: '#0056A2',
     borderRadius: 12,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 7,
-    shadowColor: '#0056A2',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.18,
-    shadowRadius: 8,
-    elevation: 3,
+    gap: 8,
+  },
+  disabledButton: {
+    opacity: 0.5,
   },
   continueButtonText: {
-    fontSize: 14,
+    fontSize: 14.5,
     fontWeight: '700',
     color: '#ffffff',
   },
   saveDraftButton: {
-    height: 46,
     backgroundColor: '#ffffff',
-    borderWidth: 1.2,
-    borderColor: '#0056A2',
     borderRadius: 12,
+    paddingVertical: 13,
+    paddingHorizontal: 16,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 7,
   },
   saveDraftButtonText: {
-    fontSize: 13.5,
+    fontSize: 14,
     fontWeight: '700',
     color: '#0056A2',
   },
-  draftHintRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    paddingTop: 2,
-  },
-  draftHintText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#15803d',
-  },
   bottomTabBar: {
-    height: 56,
+    height: 60,
     backgroundColor: '#ffffff',
     borderTopWidth: 1,
     borderTopColor: '#e2e8f0',
@@ -1223,8 +1221,7 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 6,
-    gap: 2,
+    gap: 3,
   },
   tabLabel: {
     fontSize: 11,

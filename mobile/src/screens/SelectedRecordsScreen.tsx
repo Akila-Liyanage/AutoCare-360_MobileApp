@@ -1,28 +1,37 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
+  Image,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
   StyleSheet,
   Text,
-  View,
   TextInput,
   TouchableOpacity,
-  ScrollView,
-  Image,
+  View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { AccessLevelStep1Data } from './AccessLevelScreen';
+import { servicesService } from '../services/services.service';
+import { documentsService } from '../services/documents.service';
+import { ApiError } from '../types/api.types';
+import {
+  CANONICAL_SHARE_SECTIONS,
+  CanonicalShareSection,
+  formatPermissionLevelLabel,
+} from '../utils/sharing';
+import { InlineNotice, NotificationBellButton } from '../components/ui';
 
 export type SelectedRecordsStep2Data = {
-  serviceHistory: boolean;
-  maintenanceRecords: boolean;
-  emissionsReports: boolean;
-  ownershipRecords: boolean;
-  expenseRecords: boolean;
+  allowedSections: CanonicalShareSection[];
   notes: string;
 };
 
 export interface SelectedRecordsScreenProps {
   step1Data?: AccessLevelStep1Data | null;
+  unreadNotificationsCount?: number;
   initialDraft?: SelectedRecordsStep2Data | null;
   onBackPress?: (currentDraft: SelectedRecordsStep2Data) => void;
   onNotificationsPress?: () => void;
@@ -35,55 +44,9 @@ export interface SelectedRecordsScreenProps {
   onHealthPress?: () => void;
 }
 
-type CategoryKey =
-  | 'serviceHistory'
-  | 'maintenanceRecords'
-  | 'emissionsReports'
-  | 'ownershipRecords'
-  | 'expenseRecords';
-
-interface RecordCategoryOption {
-  key: CategoryKey;
-  title: string;
-  description: string;
-  icon: React.ComponentProps<typeof Ionicons>['name'];
-}
-
-const RECORD_CATEGORIES: RecordCategoryOption[] = [
-  {
-    key: 'serviceHistory',
-    title: 'Service history',
-    description: 'Verified service entries and workshop records.',
-    icon: 'construct-outline',
-  },
-  {
-    key: 'maintenanceRecords',
-    title: 'Maintenance records',
-    description: 'Maintenance schedules, repairs and replaced parts.',
-    icon: 'build-outline',
-  },
-  {
-    key: 'emissionsReports',
-    title: 'Emissions reports',
-    description: 'Verified emissions and inspection reports.',
-    icon: 'leaf-outline',
-  },
-  {
-    key: 'ownershipRecords',
-    title: 'Ownership records',
-    description: 'Ownership and transfer-related vehicle records.',
-    icon: 'swap-horizontal-outline',
-  },
-  {
-    key: 'expenseRecords',
-    title: 'Expense records',
-    description: 'Vehicle-related expense and cost history.',
-    icon: 'wallet-outline',
-  },
-];
-
 export const SelectedRecordsScreen: React.FC<SelectedRecordsScreenProps> = ({
   step1Data,
+  unreadNotificationsCount = 0,
   initialDraft,
   onBackPress,
   onNotificationsPress,
@@ -95,107 +58,73 @@ export const SelectedRecordsScreen: React.FC<SelectedRecordsScreenProps> = ({
   onSharingPress,
   onHealthPress,
 }) => {
-  const [serviceHistory, setServiceHistory] = useState<boolean>(
-    initialDraft?.serviceHistory ?? true
-  );
-  const [maintenanceRecords, setMaintenanceRecords] = useState<boolean>(
-    initialDraft?.maintenanceRecords ?? true
-  );
-  const [emissionsReports, setEmissionsReports] = useState<boolean>(
-    initialDraft?.emissionsReports ?? true
-  );
-  const [ownershipRecords, setOwnershipRecords] = useState<boolean>(
-    initialDraft?.ownershipRecords ?? false
-  );
-  const [expenseRecords, setExpenseRecords] = useState<boolean>(
-    initialDraft?.expenseRecords ?? false
+  const permissionLevel = step1Data?.permissionLevel ?? 'selected';
+  const isSelectedMode = permissionLevel === 'selected';
+
+  const [selectedSections, setSelectedSections] = useState<CanonicalShareSection[]>(
+    initialDraft?.allowedSections && initialDraft.allowedSections.length > 0
+      ? initialDraft.allowedSections
+      : ['services', 'documents']
   );
   const [notes, setNotes] = useState<string>(initialDraft?.notes ?? '');
-
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const [draftSaved, setDraftSaved] = useState<boolean>(false);
 
-  const selectionMap: Record<CategoryKey, boolean> = useMemo(
-    () => ({
-      serviceHistory,
-      maintenanceRecords,
-      emissionsReports,
-      ownershipRecords,
-      expenseRecords,
-    }),
-    [
-      serviceHistory,
-      maintenanceRecords,
-      emissionsReports,
-      ownershipRecords,
-      expenseRecords,
-    ]
-  );
+  const [serviceCount, setServiceCount] = useState<number | null>(null);
+  const [documentCount, setDocumentCount] = useState<number | null>(null);
+  const [loadingCounts, setLoadingCounts] = useState<boolean>(false);
+  const [countsError, setCountsError] = useState<string | null>(null);
 
-  const selectedCategories = useMemo(
-    () => RECORD_CATEGORIES.filter((cat) => selectionMap[cat.key]),
-    [selectionMap]
-  );
+  const loadVehicleRecordCounts = useCallback(async () => {
+    const vid = step1Data?.vehicleId;
+    if (!vid) return;
+    setLoadingCounts(true);
+    setCountsError(null);
+    try {
+      const [services, docs] = await Promise.all([
+        servicesService.getVehicleServices(vid),
+        documentsService.getVehicleDocuments(vid),
+      ]);
+      setServiceCount(services.length);
+      setDocumentCount(docs.length);
+    } catch (err) {
+      setCountsError(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to load available vehicle records right now.'
+      );
+    } finally {
+      setLoadingCounts(false);
+    }
+  }, [step1Data?.vehicleId]);
 
-  const recipientLabel =
-    step1Data?.recipientName || 'N. Fernando · Ceylinco Insurance';
-  const vehicleLabel = step1Data?.vehicle || 'WP ABC-1234 · Toyota Aqua';
-  const accessLevelLabel =
-    step1Data?.accessLevel === 'review' ? 'Review' : 'View only';
+  useEffect(() => {
+    loadVehicleRecordCounts();
+  }, [loadVehicleRecordCounts]);
 
   const buildPayload = (): SelectedRecordsStep2Data => ({
-    serviceHistory,
-    maintenanceRecords,
-    emissionsReports,
-    ownershipRecords,
-    expenseRecords,
-    notes,
+    allowedSections: isSelectedMode
+      ? selectedSections
+      : permissionLevel === 'full'
+      ? ['services', 'documents']
+      : ['services'],
+    notes: notes.trim(),
   });
 
-  const handleToggleCategory = (key: CategoryKey) => {
+  const handleToggleSection = (key: CanonicalShareSection) => {
+    if (!isSelectedMode) return;
     setDraftSaved(false);
     setSelectionError(null);
-    switch (key) {
-      case 'serviceHistory':
-        setServiceHistory((prev) => !prev);
-        break;
-      case 'maintenanceRecords':
-        setMaintenanceRecords((prev) => !prev);
-        break;
-      case 'emissionsReports':
-        setEmissionsReports((prev) => !prev);
-        break;
-      case 'ownershipRecords':
-        setOwnershipRecords((prev) => !prev);
-        break;
-      case 'expenseRecords':
-        setExpenseRecords((prev) => !prev);
-        break;
-    }
-  };
-
-  const handleSelectAll = () => {
-    setServiceHistory(true);
-    setMaintenanceRecords(true);
-    setEmissionsReports(true);
-    setOwnershipRecords(true);
-    setExpenseRecords(true);
-    setSelectionError(null);
-    setDraftSaved(false);
-  };
-
-  const handleClearAll = () => {
-    setServiceHistory(false);
-    setMaintenanceRecords(false);
-    setEmissionsReports(false);
-    setOwnershipRecords(false);
-    setExpenseRecords(false);
-    setDraftSaved(false);
+    setSelectedSections((prev) =>
+      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key]
+    );
   };
 
   const handleContinue = () => {
-    if (selectedCategories.length === 0) {
-      setSelectionError('Select at least one record category to continue.');
+    if (isSelectedMode && selectedSections.length === 0) {
+      setSelectionError(
+        'Select at least one canonical section (Service history or Verified documents) to continue.'
+      );
       return;
     }
     setSelectionError(null);
@@ -207,9 +136,20 @@ export const SelectedRecordsScreen: React.FC<SelectedRecordsScreenProps> = ({
     onSaveDraftPress?.(buildPayload());
   };
 
+  const getCountMeta = (key: CanonicalShareSection): string => {
+    if (loadingCounts) return 'Checking available records...';
+    if (key === 'services') {
+      return serviceCount !== null
+        ? `${serviceCount} service record${serviceCount === 1 ? '' : 's'} available`
+        : 'Service history records';
+    }
+    return documentCount !== null
+      ? `${documentCount} vehicle document${documentCount === 1 ? '' : 's'} available`
+      : 'Vehicle compliance & service documents';
+  };
+
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* 1. HEADER */}
       <View style={styles.headerBar}>
         <Image
           source={require('../../assets/autocare-logo.png')}
@@ -218,18 +158,11 @@ export const SelectedRecordsScreen: React.FC<SelectedRecordsScreenProps> = ({
           accessible
           accessibilityLabel="AutoCare 360 Logo"
         />
-
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
-            onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
-          </TouchableOpacity>
-
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
+            onPress={onNotificationsPress}
+          />
           <TouchableOpacity
             style={styles.headerIconButton}
             onPress={() => onMenuPress?.()}
@@ -241,262 +174,190 @@ export const SelectedRecordsScreen: React.FC<SelectedRecordsScreenProps> = ({
         </View>
       </View>
 
-      {/* SCROLLABLE BODY */}
-      <ScrollView
-        style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
-        {/* 2. BACK + PAGE INTRO */}
-        <TouchableOpacity
-          style={styles.backButton}
-          onPress={() => onBackPress?.(buildPayload())}
-          activeOpacity={0.7}
-          accessibilityLabel="Back to Access Level"
+        <ScrollView
+          style={styles.scrollView}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
         >
-          <Ionicons name="chevron-back" size={18} color="#0056A2" />
-          <Text style={styles.backButtonText}>Back</Text>
-        </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.backButton}
+            onPress={() => onBackPress?.(buildPayload())}
+            activeOpacity={0.7}
+          >
+            <Ionicons name="chevron-back" size={18} color="#0056A2" />
+            <Text style={styles.backButtonText}>Back</Text>
+          </TouchableOpacity>
 
-        <View style={styles.pageIntro}>
-          <Text style={styles.eyebrow}>BR-6 · ACCESS PERMISSIONS</Text>
-          <Text style={styles.pageTitle}>Selected records</Text>
-          <Text style={styles.pageSubtitle}>
-            Choose exactly which vehicle information this recipient can access.
-          </Text>
-        </View>
-
-        {/* 3. STEP INDICATOR */}
-        <View style={styles.stepSection}>
-          <Text style={styles.stepLabel}>Step 2 of 3 · Selected records</Text>
-          <View style={styles.stepProgressRow}>
-            <View style={[styles.stepSegment, styles.stepSegmentActive]} />
-            <View style={[styles.stepSegment, styles.stepSegmentActive]} />
-            <View style={[styles.stepSegment, styles.stepSegmentInactive]} />
-          </View>
-        </View>
-
-        {/* 4. ACCESS CONTEXT CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="shield-checkmark-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Access context</Text>
+          <View style={styles.pageIntro}>
+            <Text style={styles.eyebrow}>BR-6 · ACCESS PERMISSIONS</Text>
+            <Text style={styles.pageTitle}>Selected records</Text>
+            <Text style={styles.pageSubtitle}>
+              Confirm which server-enforced record sections will be accessible under this permission.
+            </Text>
           </View>
 
-          <View style={styles.divider} />
+          <View style={styles.stepSection}>
+            <Text style={styles.stepLabel}>Step 2 of 3 · Record scope</Text>
+            <View style={styles.stepProgressRow}>
+              <View style={[styles.stepSegment, styles.stepSegmentActive]} />
+              <View style={[styles.stepSegment, styles.stepSegmentActive]} />
+              <View style={styles.stepSegment} />
+            </View>
+          </View>
 
-          <View style={styles.contextList}>
-            <View style={styles.contextRow}>
-              <Text style={styles.contextLabel}>Recipient</Text>
-              <Text style={styles.contextValue}>{recipientLabel}</Text>
+          <View style={styles.summaryCard}>
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryLabel}>Recipient</Text>
+              <Text style={styles.summaryValue} numberOfLines={1}>
+                {step1Data?.recipientName || 'Not set'}
+              </Text>
             </View>
-            <View style={styles.contextRow}>
-              <Text style={styles.contextLabel}>Vehicle</Text>
-              <Text style={styles.contextValue}>{vehicleLabel}</Text>
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryLabel}>Vehicle</Text>
+              <Text style={styles.summaryValue} numberOfLines={1}>
+                {step1Data?.vehicle || 'Not set'}
+              </Text>
             </View>
-            <View style={styles.contextRow}>
-              <Text style={styles.contextLabel}>Access level</Text>
-              <Text style={[styles.contextValue, styles.contextAccent]}>
-                {accessLevelLabel}
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryLabel}>Permission tier</Text>
+              <Text style={[styles.summaryValue, { color: '#0056A2' }]}>
+                {formatPermissionLevelLabel(permissionLevel)} · {step1Data?.expiresIn || '48 hours'}
               </Text>
             </View>
           </View>
-        </View>
 
-        {/* 5. CHOOSE RECORDS CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderSpread}>
-            <View style={styles.cardHeaderRow}>
-              <View style={styles.cardIconBox}>
-                <Ionicons name="folder-open-outline" size={17} color="#0056A2" />
-              </View>
-              <Text style={styles.cardTitle}>Choose records</Text>
-            </View>
-
-            <View style={styles.bulkActionsRow}>
-              <TouchableOpacity
-                style={styles.bulkActionChip}
-                onPress={handleSelectAll}
-                activeOpacity={0.75}
-              >
-                <Text style={styles.bulkActionText}>Select all</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.bulkActionChipMuted}
-                onPress={handleClearAll}
-                activeOpacity={0.75}
-              >
-                <Text style={styles.bulkActionTextMuted}>Clear all</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.categoriesList}>
-            {RECORD_CATEGORIES.map((category) => {
-              const isChecked = selectionMap[category.key];
-              return (
-                <TouchableOpacity
-                  key={category.key}
-                  style={[
-                    styles.categoryCard,
-                    isChecked ? styles.categoryCardSelected : null,
-                  ]}
-                  onPress={() => handleToggleCategory(category.key)}
-                  activeOpacity={0.8}
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked: isChecked }}
-                >
-                  <View
-                    style={[
-                      styles.checkboxBox,
-                      isChecked ? styles.checkboxBoxChecked : null,
-                    ]}
-                  >
-                    {isChecked ? (
-                      <Ionicons name="checkmark" size={14} color="#ffffff" />
-                    ) : null}
-                  </View>
-
-                  <View style={styles.categoryTextCol}>
-                    <Text style={styles.categoryTitle}>{category.title}</Text>
-                    <Text style={styles.categoryDesc}>
-                      {category.description}
-                    </Text>
-                  </View>
-
-                  <Ionicons
-                    name={category.icon}
-                    size={18}
-                    color={isChecked ? '#0056A2' : '#94a3b8'}
-                  />
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
-          {selectionError ? (
-            <Text style={styles.errorText}>{selectionError}</Text>
+          {countsError ? (
+            <InlineNotice
+              tone="error"
+              message={countsError}
+              actionLabel="Retry"
+              onAction={loadVehicleRecordCounts}
+            />
           ) : null}
-        </View>
 
-        {/* 6. SELECTED ACCESS SUMMARY CARD */}
-        <View style={styles.summaryCard}>
-          <Text style={styles.cardTitle}>Selected access</Text>
-          <Text style={styles.summaryCountText}>
-            {selectedCategories.length} record{' '}
-            {selectedCategories.length === 1 ? 'category' : 'categories'}{' '}
-            selected
-          </Text>
-
-          {selectedCategories.length === 0 ? (
-            <View style={styles.emptyWarningBox}>
-              <Ionicons name="warning-outline" size={16} color="#b45309" />
-              <Text style={styles.emptyWarningText}>
-                Select at least one record category to continue.
-              </Text>
-            </View>
-          ) : (
-            <View style={styles.chipsWrap}>
-              {selectedCategories.map((cat) => (
-                <View key={cat.key} style={styles.selectedChip}>
-                  <Ionicons name="checkmark-circle" size={13} color="#0056A2" />
-                  <Text style={styles.selectedChipText}>{cat.title}</Text>
+          <View style={styles.card}>
+            <View style={styles.cardHeaderSpread}>
+              <View style={styles.cardHeaderRow}>
+                <View style={styles.cardIconBox}>
+                  <Ionicons name="folder-open-outline" size={17} color="#0056A2" />
                 </View>
-              ))}
+                <Text style={styles.cardTitle}>Server-enforced sections</Text>
+              </View>
+              {loadingCounts ? <ActivityIndicator size="small" color="#0056A2" /> : null}
             </View>
-          )}
-        </View>
 
-        {/* 7. ACCESS NOTE CARD */}
-        <View style={styles.card}>
-          <Text style={styles.notesLabel}>Access note</Text>
-          <TextInput
-            style={styles.notesInput}
-            value={notes}
-            onChangeText={(text) => {
-              setNotes(text);
-              setDraftSaved(false);
-            }}
-            multiline
-            textAlignVertical="top"
-            placeholder="Add a note for this permission..."
-            placeholderTextColor="#94a3b8"
-            accessibilityLabel="Access note"
-          />
-        </View>
+            <View style={styles.divider} />
 
-        {/* 8. PRIMARY & SECONDARY ACTIONS */}
-        <View style={styles.actionsSection}>
-          <TouchableOpacity
-            style={styles.continueButton}
-            onPress={handleContinue}
-            activeOpacity={0.85}
-          >
-            <Text style={styles.continueButtonText}>Continue to review</Text>
-            <Ionicons name="arrow-forward" size={16} color="#ffffff" />
-          </TouchableOpacity>
+            {!isSelectedMode ? (
+              <View style={styles.infoNote}>
+                <Ionicons name="lock-closed-outline" size={15} color="#0056A2" />
+                <Text style={styles.infoNoteText}>
+                  {permissionLevel === 'full'
+                    ? 'Full read-only mode automatically includes all service history (with costs) and verified documents.'
+                    : 'Limited view mode automatically includes service dates, mileage, and workshop names while strictly hiding costs and documents.'}
+                </Text>
+              </View>
+            ) : null}
 
-          <TouchableOpacity
-            style={styles.saveDraftButton}
-            onPress={handleSaveDraft}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="bookmark-outline" size={16} color="#0056A2" />
-            <Text style={styles.saveDraftButtonText}>Save draft</Text>
-          </TouchableOpacity>
+            <View style={{ gap: 10 }}>
+              {CANONICAL_SHARE_SECTIONS.map((sec) => {
+                const isChecked = isSelectedMode
+                  ? selectedSections.includes(sec.key)
+                  : permissionLevel === 'full' || sec.key === 'services';
+
+                return (
+                  <TouchableOpacity
+                    key={sec.key}
+                    style={[
+                      styles.sectionRow,
+                      isChecked ? styles.sectionRowSelected : null,
+                      !isSelectedMode ? { opacity: 0.8 } : null,
+                    ]}
+                    onPress={() => handleToggleSection(sec.key)}
+                    disabled={!isSelectedMode}
+                    activeOpacity={0.8}
+                  >
+                    <View style={styles.sectionTextCol}>
+                      <Text style={styles.sectionTitle}>{sec.title}</Text>
+                      <Text style={styles.sectionDesc}>{sec.description}</Text>
+                      <Text style={styles.sectionCount}>{getCountMeta(sec.key)}</Text>
+                    </View>
+                    <Ionicons
+                      name={isChecked ? 'checkbox' : 'square-outline'}
+                      size={22}
+                      color={isChecked ? '#0056A2' : '#94a3b8'}
+                    />
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            {selectionError ? (
+              <Text style={styles.errorText}>{selectionError}</Text>
+            ) : null}
+          </View>
+
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Optional note for this permission</Text>
+            <TextInput
+              style={styles.notesInput}
+              placeholder="Add an optional note stored with this share link..."
+              placeholderTextColor="#94a3b8"
+              value={notes}
+              onChangeText={(val) => {
+                setNotes(val);
+                setDraftSaved(false);
+              }}
+              multiline
+              numberOfLines={3}
+              textAlignVertical="top"
+            />
+          </View>
 
           {draftSaved ? (
-            <View style={styles.draftHintRow}>
-              <Ionicons name="checkmark-circle" size={14} color="#15803d" />
-              <Text style={styles.draftHintText}>Draft saved locally</Text>
-            </View>
+            <Text style={styles.draftHintText}>Draft saved locally</Text>
           ) : null}
-        </View>
-      </ScrollView>
 
-      {/* 9. OWNER SHARING / HEALTH SUBMODULE BOTTOM NAV (SHARING ACTIVE) */}
+          <View style={styles.actionsCol}>
+            <TouchableOpacity
+              style={styles.primaryButton}
+              onPress={handleContinue}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.primaryButtonText}>Review permission</Text>
+              <Ionicons name="arrow-forward" size={16} color="#ffffff" />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.secondaryButton}
+              onPress={handleSaveDraft}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.secondaryButtonText}>Save draft</Text>
+            </TouchableOpacity>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+
       <View style={styles.bottomTabBar}>
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onHomePress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Home"
-        >
+        <TouchableOpacity style={styles.tabItem} onPress={() => onHomePress?.()}>
           <Ionicons name="home-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Home</Text>
         </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onVehiclesPress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Vehicles"
-        >
+        <TouchableOpacity style={styles.tabItem} onPress={() => onVehiclesPress?.()}>
           <Ionicons name="car-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Vehicles</Text>
         </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onSharingPress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Sharing"
-        >
+        <TouchableOpacity style={styles.tabItem} onPress={() => onSharingPress?.()}>
           <Ionicons name="share-social" size={20} color="#0056A2" />
           <Text style={[styles.tabLabel, styles.tabLabelActive]}>Sharing</Text>
         </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onHealthPress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Health"
-        >
+        <TouchableOpacity style={styles.tabItem} onPress={() => onHealthPress?.()}>
           <Ionicons name="pulse-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Health</Text>
         </TouchableOpacity>
@@ -506,10 +367,7 @@ export const SelectedRecordsScreen: React.FC<SelectedRecordsScreenProps> = ({
 };
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: '#ffffff',
-  },
+  safeArea: { flex: 1, backgroundColor: '#f8fafc' },
   headerBar: {
     height: 58,
     backgroundColor: '#ffffff',
@@ -520,412 +378,132 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
   },
-  headerLogo: {
-    height: 36,
-    width: 152,
-  },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
+  headerLogo: { height: 36, width: 152 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
     borderColor: '#e2e8f0',
     alignItems: 'center',
     justifyContent: 'center',
-    position: 'relative',
   },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
+  scrollView: { flex: 1 },
+  scrollContent: { padding: 16, paddingBottom: 28, gap: 12 },
+  backButton: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start' },
+  backButtonText: { fontSize: 13.5, fontWeight: '700', color: '#0056A2' },
+  pageIntro: { gap: 4 },
+  eyebrow: { fontSize: 10.5, fontWeight: '800', color: '#0056A2', letterSpacing: 0.8 },
+  pageTitle: { fontSize: 22, fontWeight: '800', color: '#0f172a' },
+  pageSubtitle: { fontSize: 12.5, color: '#64748b', lineHeight: 18 },
+  stepSection: { gap: 6 },
+  stepLabel: { fontSize: 12, fontWeight: '700', color: '#334155' },
+  stepProgressRow: { flexDirection: 'row', gap: 6 },
+  stepSegment: { flex: 1, height: 4, borderRadius: 2, backgroundColor: '#e2e8f0' },
+  stepSegmentActive: { backgroundColor: '#0056A2' },
+  summaryCard: {
+    backgroundColor: '#ffffff',
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#ffffff',
+    borderColor: '#e2e8f0',
+    padding: 13,
+    gap: 6,
   },
-  scrollView: {
-    flex: 1,
-    backgroundColor: '#f8fafc',
-  },
-  scrollContent: {
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 24,
-  },
-  backButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 2,
-    paddingVertical: 4,
-    paddingRight: 8,
-    marginBottom: 10,
-  },
-  backButtonText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#0056A2',
-  },
-  pageIntro: {
-    marginBottom: 14,
-  },
-  eyebrow: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    letterSpacing: 0.9,
-    color: '#0056A2',
-    marginBottom: 4,
-  },
-  pageTitle: {
-    fontSize: 24,
-    lineHeight: 30,
-    fontWeight: '800',
-    color: '#0f172a',
-    letterSpacing: -0.3,
-    marginBottom: 5,
-  },
-  pageSubtitle: {
-    fontSize: 13,
-    lineHeight: 19,
-    color: '#475569',
-  },
-  stepSection: {
+  summaryRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 10 },
+  summaryLabel: { fontSize: 12, color: '#64748b', fontWeight: '600' },
+  summaryValue: { flex: 1, textAlign: 'right', fontSize: 12.5, fontWeight: '700', color: '#0f172a' },
+  card: {
     backgroundColor: '#ffffff',
     borderRadius: 14,
     borderWidth: 1,
     borderColor: '#e2e8f0',
-    padding: 13,
-    marginBottom: 16,
+    padding: 15,
+    gap: 12,
   },
-  stepLabel: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: '#0f172a',
-    marginBottom: 9,
-  },
-  stepProgressRow: {
-    flexDirection: 'row',
-    gap: 6,
-  },
-  stepSegment: {
-    flex: 1,
-    height: 6,
-    borderRadius: 999,
-  },
-  stepSegmentActive: {
-    backgroundColor: '#0056A2',
-  },
-  stepSegmentInactive: {
-    backgroundColor: '#dbeafe',
-  },
-  card: {
-    backgroundColor: '#ffffff',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    padding: 16,
-    marginBottom: 14,
-    shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.03,
-    shadowRadius: 6,
-    elevation: 1,
-  },
-  summaryCard: {
-    backgroundColor: '#ffffff',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#bfdbfe',
-    padding: 16,
-    marginBottom: 14,
-  },
-  cardHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 9,
-    flexShrink: 1,
-  },
-  cardHeaderSpread: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    flexWrap: 'wrap',
-  },
+  cardHeaderSpread: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  cardHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 9 },
   cardIconBox: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
+    width: 32,
+    height: 32,
+    borderRadius: 9,
     backgroundColor: '#ebf5ff',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  cardTitle: {
-    fontSize: 15.5,
-    fontWeight: '800',
-    color: '#0f172a',
-    flexShrink: 1,
-  },
-  divider: {
-    height: 1,
-    backgroundColor: '#f1f5f9',
-    marginVertical: 13,
-  },
-  contextList: {
-    gap: 9,
-  },
-  contextRow: {
+  cardTitle: { fontSize: 15, fontWeight: '800', color: '#0f172a' },
+  divider: { height: 1, backgroundColor: '#f1f5f9' },
+  infoNote: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  contextLabel: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: '#64748b',
-    flexShrink: 0,
-  },
-  contextValue: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#0f172a',
-    textAlign: 'right',
-    flex: 1,
-  },
-  contextAccent: {
-    color: '#0056A2',
-  },
-  bulkActionsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  bulkActionChip: {
+    gap: 7,
     backgroundColor: '#ebf5ff',
     borderWidth: 1,
     borderColor: '#bfdbfe',
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 999,
+    borderRadius: 10,
+    padding: 10,
   },
-  bulkActionText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#0056A2',
-  },
-  bulkActionChipMuted: {
-    backgroundColor: '#f8fafc',
-    borderWidth: 1,
-    borderColor: '#cbd5e1',
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 999,
-  },
-  bulkActionTextMuted: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#475569',
-  },
-  categoriesList: {
-    gap: 10,
-  },
-  categoryCard: {
+  infoNoteText: { flex: 1, fontSize: 11.5, color: '#004684', lineHeight: 16 },
+  sectionRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#f8fafc',
+    alignItems: 'flex-start',
+    gap: 10,
     borderWidth: 1.2,
     borderColor: '#e2e8f0',
     borderRadius: 12,
     padding: 12,
-    gap: 11,
-  },
-  categoryCardSelected: {
-    backgroundColor: '#eff6ff',
-    borderColor: '#0056A2',
-  },
-  checkboxBox: {
-    width: 21,
-    height: 21,
-    borderRadius: 6,
-    borderWidth: 1.5,
-    borderColor: '#94a3b8',
-    backgroundColor: '#ffffff',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  checkboxBoxChecked: {
-    backgroundColor: '#0056A2',
-    borderColor: '#0056A2',
-  },
-  categoryTextCol: {
-    flex: 1,
-    minWidth: 0,
-  },
-  categoryTitle: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#0f172a',
-    marginBottom: 2,
-  },
-  categoryDesc: {
-    fontSize: 12,
-    lineHeight: 16.5,
-    color: '#475569',
-  },
-  errorText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: '#dc2626',
-    marginTop: 10,
-  },
-  summaryCountText: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: '#0056A2',
-    marginTop: 4,
-    marginBottom: 11,
-  },
-  emptyWarningBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#fffbeb',
-    borderWidth: 1,
-    borderColor: '#fde68a',
-    borderRadius: 10,
-    paddingVertical: 9,
-    paddingHorizontal: 11,
-    gap: 7,
-  },
-  emptyWarningText: {
-    flex: 1,
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#b45309',
-  },
-  chipsWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 7,
-  },
-  selectedChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#ebf5ff',
-    borderWidth: 1,
-    borderColor: '#bfdbfe',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    gap: 5,
-  },
-  selectedChipText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#004684',
-  },
-  notesLabel: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#0f172a',
-    marginBottom: 8,
-  },
-  notesInput: {
-    minHeight: 80,
     backgroundColor: '#f8fafc',
+  },
+  sectionRowSelected: { borderColor: '#0056A2', backgroundColor: '#f0f7ff' },
+  sectionTextCol: { flex: 1, gap: 3 },
+  sectionTitle: { fontSize: 13.5, fontWeight: '800', color: '#0f172a' },
+  sectionDesc: { fontSize: 12, color: '#475569', lineHeight: 17 },
+  sectionCount: { fontSize: 11.5, fontWeight: '700', color: '#0056A2', marginTop: 2 },
+  errorText: { fontSize: 12, color: '#dc2626', fontWeight: '600' },
+  notesInput: {
+    minHeight: 78,
     borderWidth: 1,
     borderColor: '#cbd5e1',
     borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 13,
-    lineHeight: 19,
     color: '#0f172a',
+    backgroundColor: '#ffffff',
   },
-  actionsSection: {
-    gap: 10,
-    marginTop: 2,
-    marginBottom: 4,
-  },
-  continueButton: {
-    height: 48,
+  draftHintText: { fontSize: 12, color: '#15803d', fontWeight: '600', textAlign: 'center' },
+  actionsCol: { gap: 10 },
+  primaryButton: {
+    minHeight: 46,
     backgroundColor: '#0056A2',
     borderRadius: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 7,
-    shadowColor: '#0056A2',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.18,
-    shadowRadius: 8,
-    elevation: 3,
   },
-  continueButtonText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#ffffff',
-  },
-  saveDraftButton: {
-    height: 46,
+  primaryButtonText: { fontSize: 14, fontWeight: '700', color: '#ffffff' },
+  secondaryButton: {
+    minHeight: 44,
     backgroundColor: '#ffffff',
-    borderWidth: 1.2,
-    borderColor: '#0056A2',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
     borderRadius: 12,
-    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
   },
-  saveDraftButtonText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#0056A2',
-  },
-  draftHintRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    paddingTop: 2,
-  },
-  draftHintText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#15803d',
-  },
+  secondaryButtonText: { fontSize: 13.5, fontWeight: '700', color: '#334155' },
   bottomTabBar: {
-    height: 56,
+    flexDirection: 'row',
     backgroundColor: '#ffffff',
     borderTopWidth: 1,
     borderTopColor: '#e2e8f0',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
+    paddingVertical: 8,
   },
-  tabItem: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 6,
-    gap: 2,
-  },
-  tabLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#64748b',
-  },
-  tabLabelActive: {
-    color: '#0056A2',
-    fontWeight: '700',
-  },
+  tabItem: { flex: 1, alignItems: 'center', gap: 3 },
+  tabLabel: { fontSize: 10.5, fontWeight: '600', color: '#64748b' },
+  tabLabelActive: { color: '#0056A2', fontWeight: '700' },
 });
+
+export default SelectedRecordsScreen;

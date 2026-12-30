@@ -37,23 +37,25 @@ export const buildServiceImportQrPayload = (token: string): string => {
  * - autocare360://service-import?token=<64-hex>
  * - http(s)://<host>/.../service-import/<64-hex>
  * - http(s)://<host>/.../service-import?token=<64-hex>
+ * - http(s)://<host>/service-history?importToken=<64-hex> (Web Garage QR format)
+ * - http(s)://<host>/services?importToken=<64-hex>
  */
 export const parseServiceImportQrPayload = (
   rawInput: unknown
 ): ParsedServiceImportQr => {
   if (typeof rawInput !== 'string') {
-    return { valid: false, reason: 'Unreadable QR payload.' };
+    return { valid: false, reason: 'Invalid AutoCare 360 service import QR code.' };
   }
 
   const trimmed = rawInput.trim();
   if (!trimmed) {
-    return { valid: false, reason: 'Scanned QR code is empty.' };
+    return { valid: false, reason: 'Invalid AutoCare 360 service import QR code.' };
   }
 
   if (trimmed.length > MAX_QR_PAYLOAD_LENGTH) {
     return {
       valid: false,
-      reason: 'QR code format is not recognized as an AutoCare 360 service bill.',
+      reason: 'Invalid AutoCare 360 service import QR code.',
     };
   }
 
@@ -61,7 +63,7 @@ export const parseServiceImportQrPayload = (
   if (/^(javascript|data|file|tel|mailto|sms):/i.test(trimmed)) {
     return {
       valid: false,
-      reason: 'Unsupported QR code format. Scan an official AutoCare 360 service bill QR.',
+      reason: 'Invalid AutoCare 360 service import QR code.',
     };
   }
 
@@ -81,7 +83,7 @@ export const parseServiceImportQrPayload = (
     }
   }
 
-  // Case 3: HTTP(S) AutoCare web link with /service-import/<token> or /service-import?token=<token>
+  // Case 3: HTTP(S) AutoCare web link with /service-import/<token>
   const httpPathMatch = trimmed.match(
     /^https?:\/\/[^/\s?#]+\/(?:[^?\s#]*\/)?service-import\/([a-f0-9]{64})(?:[/?#].*)?$/i
   );
@@ -89,16 +91,24 @@ export const parseServiceImportQrPayload = (
     return { valid: true, token: httpPathMatch[1].toLowerCase() };
   }
 
+  // Case 4: HTTP(S) AutoCare web link with /service-import?token=<token>
   const httpQueryMatch = trimmed.match(
-    /^https?:\/\/[^/\s?#]+\/(?:[^?\s#]*\/)?service-import\?(?:[^#]*&)?token=([a-f0-9]{64})(?:&.*|#.*)?$/i
+    /^https?:\/\/[^/\s?#]+\/(?:[^?\s#]*\/)?service-import\/?\?(?:[^#]*&)?token=([a-f0-9]{64})(?:&.*|#.*)?$/i
   );
   if (httpQueryMatch && SERVICE_IMPORT_TOKEN_REGEX.test(httpQueryMatch[1])) {
     return { valid: true, token: httpQueryMatch[1].toLowerCase() };
   }
 
+  // Case 5: Web Garage QR format: http(s)://<origin>/service-history?importToken=<token> or /services?importToken=<token>
+  const webImportQueryMatch = trimmed.match(
+    /^https?:\/\/[^/\s?#]+\/(?:service-history|services)\/?\?(?:[^#]*&)?importToken=([a-f0-9]{64})(?:&.*|#.*)?$/i
+  );
+  if (webImportQueryMatch && SERVICE_IMPORT_TOKEN_REGEX.test(webImportQueryMatch[1])) {
+    return { valid: true, token: webImportQueryMatch[1].toLowerCase() };
+  }
+
   return {
     valid: false,
-    reason:
-      'This QR code is not a valid AutoCare 360 service import code. Ask the garage to display the official invoice QR.',
+    reason: 'Invalid AutoCare 360 service import QR code.',
   };
 };

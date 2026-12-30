@@ -18,8 +18,10 @@ import {
   formatVehicleRefLabel,
   ShareLink,
 } from '../types/domain.types';
+import { NotificationBellButton } from '../components/ui';
 
 export interface SecureSharingHubScreenProps {
+  unreadNotificationsCount?: number;
   onBackPress?: () => void;
   onNotificationsPress?: () => void;
   onMenuPress?: () => void;
@@ -36,6 +38,7 @@ export interface SecureSharingHubScreenProps {
 }
 
 export const SecureSharingHubScreen: React.FC<SecureSharingHubScreenProps> = ({
+  unreadNotificationsCount = 0,
   onBackPress,
   onNotificationsPress,
   onMenuPress,
@@ -114,15 +117,10 @@ export const SecureSharingHubScreen: React.FC<SecureSharingHubScreenProps> = ({
         />
 
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
             onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
-          </TouchableOpacity>
+          />
 
           <TouchableOpacity
             style={styles.headerIconButton}
@@ -314,7 +312,8 @@ export const SecureSharingHubScreen: React.FC<SecureSharingHubScreenProps> = ({
                       color="#0056A2"
                     />
                     <Text style={styles.helperStripText}>
-                      Share tokens are created on the backend; scannable QR image rendering is pending Phase F.
+                      Generate scannable, time-limited QR codes linked to the
+                      protected AutoCare 360 web passport.
                     </Text>
                   </View>
                 </View>
@@ -538,8 +537,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
@@ -547,17 +546,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
-  },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
   },
   scrollView: {
     flex: 1,

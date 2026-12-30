@@ -1,5 +1,5 @@
-import { apiClient, buildApiUrl } from './apiClient';
-import { APP_CONFIG } from '../constants/config';
+import { apiClient } from './apiClient';
+import { APP_CONFIG, resolveWebBaseUrl } from '../constants/config';
 import {
   CreateShareLinkPayload,
   PublicShareSession,
@@ -14,6 +14,55 @@ interface ApiEnvelope<T> {
   count?: number;
   data: T;
 }
+
+const PUBLIC_WEB_SHARE_PATH_PREFIX = '/shared/vehicle';
+
+export interface PublicShareUrlResult {
+  url: string | null;
+  error: string | null;
+}
+
+/**
+ * Builds the human-readable AutoCare 360 web viewer URL for a raw share token.
+ * Matches Web Frontend App.tsx route `/shared/vehicle/:token` (BuyerSharedRecordViewPage).
+ * Never silently falls back to the raw backend JSON API endpoint.
+ */
+export const resolvePublicShareUrl = (
+  rawToken: string,
+  options?: { webBaseUrl?: string; isProduction?: boolean }
+): PublicShareUrlResult => {
+  const trimmedToken = (rawToken || '').trim();
+  if (!trimmedToken) {
+    return {
+      url: null,
+      error: 'A valid share token is required to build a shareable link.',
+    };
+  }
+
+  const webConfig =
+    options?.webBaseUrl !== undefined || options?.isProduction !== undefined
+      ? resolveWebBaseUrl(options.webBaseUrl, { isProduction: options.isProduction })
+      : {
+          url: APP_CONFIG.WEB_BASE_URL,
+          configured: APP_CONFIG.IS_WEB_CONFIGURED,
+          error: APP_CONFIG.WEB_CONFIG_ERROR,
+        };
+
+  if (!webConfig.configured || !webConfig.url) {
+    return {
+      url: null,
+      error:
+        webConfig.error ||
+        'Public web viewer URL is not configured (EXPO_PUBLIC_WEB_BASE_URL).',
+    };
+  }
+
+  const cleanOrigin = webConfig.url.replace(/\/+$/, '');
+  return {
+    url: `${cleanOrigin}${PUBLIC_WEB_SHARE_PATH_PREFIX}/${encodeURIComponent(trimmedToken)}`,
+    error: null,
+  };
+};
 
 export const sharingService = {
   async createShareLink(
@@ -69,10 +118,9 @@ export const sharingService = {
     return res.data;
   },
 
-  buildPublicShareUrl(rawToken: string): string {
-    return buildApiUrl(
-      APP_CONFIG.API_BASE_URL,
-      `/api/share-links/public/${encodeURIComponent(rawToken)}`
-    );
+  resolvePublicShareUrl,
+
+  buildPublicShareUrl(rawToken: string): string | null {
+    return resolvePublicShareUrl(rawToken).url;
   },
 };

@@ -1,13 +1,13 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
+  ScrollView,
+  Share,
   StyleSheet,
   Text,
-  View,
   TouchableOpacity,
-  ScrollView,
-  Image,
-  Share,
+  View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -16,21 +16,29 @@ import { SecureLinkStep1Data } from './SecureLinkRecipientScreen';
 import { SecureLinkStep2Data } from './SecureLinkProtectionScreen';
 import { VehicleItem } from './VehiclesScreen';
 import { sharingService } from '../services/sharing.service';
-import { ApiError } from '../types/api.types';
 import {
   formatShortDate,
   formatVehicleRefLabel,
   ShareLink,
   ShareLinkCreateResult,
 } from '../types/domain.types';
+import {
+  formatAllowedSectionsSummary,
+  formatPermissionLevelLabel,
+  formatShareAccessId,
+  mapShareApiErrorMessage,
+  resolveEffectiveShareStatus,
+} from '../utils/sharing';
+import { InlineNotice, NotificationBellButton } from '../components/ui';
 
 export interface SecureLinkReadyScreenProps {
   selectedVehicle?: VehicleItem | null;
-  vehicles?: VehicleItem[];
   step1Data?: SecureLinkStep1Data | null;
   step2Data?: SecureLinkStep2Data | null;
+  createdResult?: ShareLinkCreateResult | null;
   existingLink?: ShareLink | null;
-  onShareLinkCreated?: (result: ShareLinkCreateResult) => void;
+  unreadNotificationsCount?: number;
+  onLinkUpdated?: (updated: ShareLink) => void;
   onBackPress?: () => void;
   onDonePress?: () => void;
   onNotificationsPress?: () => void;
@@ -41,23 +49,13 @@ export interface SecureLinkReadyScreenProps {
   onHealthPress?: () => void;
 }
 
-const computeExpiryIso = (expiresIn?: string): string => {
-  const lower = (expiresIn || '').toLowerCase();
-  let hours = 48;
-  if (lower.includes('24')) hours = 24;
-  else if (lower.includes('72')) hours = 72;
-  else if (lower.includes('7')) hours = 24 * 7;
-  else if (lower.includes('30')) hours = 24 * 30;
-  return new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
-};
-
 export const SecureLinkReadyScreen: React.FC<SecureLinkReadyScreenProps> = ({
   selectedVehicle,
-  vehicles = [],
   step1Data,
-  step2Data,
+  createdResult,
   existingLink,
-  onShareLinkCreated,
+  unreadNotificationsCount = 0,
+  onLinkUpdated,
   onBackPress,
   onDonePress,
   onNotificationsPress,
@@ -67,80 +65,31 @@ export const SecureLinkReadyScreen: React.FC<SecureLinkReadyScreenProps> = ({
   onSharingPress,
   onHealthPress,
 }) => {
-  const [shareLink, setShareLink] = useState<ShareLink | null>(existingLink ?? null);
-  const [rawToken, setRawToken] = useState<string | null>(null);
-  const [creating, setCreating] = useState<boolean>(!existingLink);
+  const initialLink = existingLink ?? createdResult?.shareLink ?? null;
+  const rawToken = existingLink ? null : createdResult?.rawToken ?? null;
+
+  const [shareLink, setShareLink] = useState<ShareLink | null>(initialLink);
   const [revoking, setRevoking] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [linkCopied, setLinkCopied] = useState<boolean>(false);
-
-  const resolveVehicleId = (): string | undefined => {
-    if (selectedVehicle?.id) return selectedVehicle.id;
-    if (step1Data?.vehicle) {
-      const found = vehicles.find(
-        (v) =>
-          step1Data.vehicle.includes(v.registration) ||
-          step1Data.vehicle.includes(v.name)
-      );
-      if (found) return found.id;
-    }
-    return vehicles[0]?.id;
-  };
-
-  const createBackendLink = useCallback(async () => {
-    const targetVehicleId = resolveVehicleId();
-    if (!targetVehicleId) {
-      setCreating(false);
-      setErrorMsg('Register or select a vehicle before creating a secure share link.');
-      return;
-    }
-    setCreating(true);
-    setErrorMsg(null);
-    try {
-      const parsedMaxViews = step2Data?.maxViews ? Number(step2Data.maxViews) : undefined;
-      const res = await sharingService.createShareLink({
-        vehicleId: targetVehicleId,
-        recipientName: step1Data?.recipientName?.trim() || undefined,
-        recipientEmail: step1Data?.recipientEmail?.trim() || undefined,
-        purpose: step1Data?.selectedRecords?.trim() || 'Vehicle passport verification',
-        permissionLevel: 'selected',
-        allowedSections: ['services', 'documents'],
-        expiresAt: computeExpiryIso(step2Data?.expiresIn),
-        maxViews:
-          parsedMaxViews && Number.isFinite(parsedMaxViews) && parsedMaxViews >= 1
-            ? parsedMaxViews
-            : undefined,
-      });
-      setShareLink(res.shareLink);
-      setRawToken(res.rawToken);
-      onShareLinkCreated?.(res);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof ApiError
-          ? err.message
-          : 'Unable to create secure share link right now.'
-      );
-    } finally {
-      setCreating(false);
-    }
-  }, [selectedVehicle?.id, step1Data, step2Data, vehicles]);
+  const [linkShared, setLinkShared] = useState<boolean>(false);
 
   useEffect(() => {
-    if (existingLink) {
-      setShareLink(existingLink);
-      setCreating(false);
-    } else {
-      createBackendLink();
-    }
-  }, [existingLink]);
+    setShareLink(existingLink ?? createdResult?.shareLink ?? null);
+  }, [existingLink, createdResult]);
 
-  const isRevoked = shareLink?.status === 'revoked';
-  const shareUrl = rawToken
-    ? sharingService.buildPublicShareUrl(rawToken)
-    : shareLink
-    ? `Link ID ${shareLink._id} (token shown only at creation)`
-    : '';
+  const effectiveStatus = resolveEffectiveShareStatus(shareLink);
+  const isRevoked = effectiveStatus === 'revoked';
+  const isExpired = effectiveStatus === 'expired';
+  const isActive = effectiveStatus === 'active';
 
+  const webUrlResult = rawToken
+    ? sharingService.resolvePublicShareUrl(rawToken)
+    : { url: null, error: null };
+  const shareUrl = webUrlResult.url;
+  const webUrlConfigError =
+    rawToken && isActive && !shareUrl ? webUrlResult.error : null;
+
+  const accessId = formatShareAccessId(shareLink?._id);
   const recipientName =
     shareLink?.recipientName || step1Data?.recipientName || 'Not specified';
   const recipientEmail =
@@ -148,82 +97,60 @@ export const SecureLinkReadyScreen: React.FC<SecureLinkReadyScreenProps> = ({
   const vehicleLabel = shareLink
     ? formatVehicleRefLabel(
         shareLink.vehicleId,
-        selectedVehicle
-          ? `${selectedVehicle.registration} · ${selectedVehicle.name}`
-          : 'Registered vehicle'
+        step1Data?.vehicle ||
+          (selectedVehicle
+            ? `${selectedVehicle.registration} · ${selectedVehicle.name}`
+            : 'Registered vehicle')
       )
     : step1Data?.vehicle || 'Not specified';
-  const selectedRecords =
-    shareLink?.allowedSections?.length
-      ? shareLink.allowedSections.join(', ')
-      : step1Data?.selectedRecords || 'services, documents';
-
   const maxViews = shareLink?.maxViews ? String(shareLink.maxViews) : 'Unlimited';
 
-  const handleCopyLink = async () => {
-    if (!shareUrl) return;
-    setLinkCopied(true);
-    try {
-      await Share.share({
-        message: `AutoCare 360 verified vehicle history for ${vehicleLabel}: ${shareUrl}`,
-      });
-    } catch {
-      // Safe no-op if native share sheet is dismissed
-    }
-  };
-
   const handleShareLink = async () => {
-    if (!shareUrl) return;
+    if (!shareUrl || !isActive) return;
     try {
       await Share.share({
-        message: `AutoCare 360 verified vehicle history for ${vehicleLabel}: ${shareUrl}`,
+        message: [
+          `AutoCare 360 Protected Vehicle Passport (${accessId})`,
+          `Vehicle: ${vehicleLabel}`,
+          `Expires: ${formatShortDate(shareLink?.expiresAt)}`,
+          `View Link: ${shareUrl}`,
+        ].join('\n'),
       });
+      setLinkShared(true);
     } catch {
       // Safe no-op if native share sheet is dismissed
     }
   };
 
   const handleRevokeLink = async () => {
-    if (!shareLink?._id || revoking || isRevoked) return;
+    if (!shareLink?._id || revoking || !isActive) return;
     setRevoking(true);
     setErrorMsg(null);
     try {
       const updated = await sharingService.revokeShareLink(shareLink._id);
-      setShareLink(updated);
-      setLinkCopied(false);
+      const merged: ShareLink = {
+        ...shareLink,
+        ...updated,
+        vehicleId: shareLink.vehicleId,
+      };
+      setShareLink(merged);
+      setLinkShared(false);
+      onLinkUpdated?.(merged);
     } catch (err) {
       setErrorMsg(
-        err instanceof ApiError
-          ? err.message
-          : 'Unable to revoke share link. Please try again.'
+        mapShareApiErrorMessage(
+          err,
+          'Unable to revoke share link. Please try again.'
+        )
       );
     } finally {
       setRevoking(false);
     }
   };
 
-  const recipientRows: Array<{ label: string; value: string }> = [
-    { label: 'Name / entity', value: recipientName },
-    { label: 'Email', value: recipientEmail },
-    { label: 'Vehicle', value: vehicleLabel },
-    { label: 'Sections', value: selectedRecords },
-  ];
-
-  const protectionRows: Array<{ label: string; value: string }> = [
-    {
-      label: 'Permission level',
-      value: shareLink?.permissionLevel || 'selected',
-    },
-    { label: 'Maximum views', value: maxViews },
-    {
-      label: 'Expires on',
-      value: shareLink?.expiresAt ? formatShortDate(shareLink.expiresAt) : 'Not available',
-    },
-  ];
-
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* 1. HEADER */}
+      {/* HEADER */}
       <View style={styles.headerBar}>
         <Image
           source={require('../../assets/autocare-logo.png')}
@@ -234,15 +161,10 @@ export const SecureLinkReadyScreen: React.FC<SecureLinkReadyScreenProps> = ({
         />
 
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
             onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
-          </TouchableOpacity>
+          />
 
           <TouchableOpacity
             style={styles.headerIconButton}
@@ -255,18 +177,16 @@ export const SecureLinkReadyScreen: React.FC<SecureLinkReadyScreenProps> = ({
         </View>
       </View>
 
-      {/* SCROLLABLE BODY */}
       <ScrollView
         style={styles.scrollView}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* 2. BACK + PAGE INTRO */}
         <TouchableOpacity
           style={styles.backButton}
           onPress={() => onBackPress?.()}
           activeOpacity={0.7}
-          accessibilityLabel="Back to Protection"
+          accessibilityLabel="Back"
         >
           <Ionicons name="chevron-back" size={18} color="#0056A2" />
           <Text style={styles.backButtonText}>Back</Text>
@@ -274,13 +194,20 @@ export const SecureLinkReadyScreen: React.FC<SecureLinkReadyScreenProps> = ({
 
         <View style={styles.pageIntro}>
           <Text style={styles.eyebrow}>BR-5 · SECURE LINK</Text>
-          <Text style={styles.pageTitle}>Link ready</Text>
+          <Text style={styles.pageTitle}>
+            {isRevoked
+              ? 'Link revoked'
+              : isExpired
+              ? 'Link expired'
+              : 'Link ready'}
+          </Text>
           <Text style={styles.pageSubtitle}>
-            Your protected vehicle history link is ready to share.
+            {isActive
+              ? 'Your server-backed vehicle passport link is active.'
+              : 'This link is no longer active and cannot expose vehicle records.'}
           </Text>
         </View>
 
-        {/* 3. STEP INDICATOR */}
         <View style={styles.stepSection}>
           <Text style={styles.stepLabel}>Step 3 of 3 · Link ready</Text>
           <View style={styles.stepProgressRow}>
@@ -290,238 +217,232 @@ export const SecureLinkReadyScreen: React.FC<SecureLinkReadyScreenProps> = ({
           </View>
         </View>
 
-        {/* 4. PROMINENT SECURE LINK CARD (WITH LOADING / ERROR) */}
-        {creating ? (
-          <View style={[styles.card, { alignItems: 'center', paddingVertical: 28, gap: 10 }]}>
-            <ActivityIndicator size="large" color="#0056A2" />
-            <Text style={styles.detailLabel}>Creating secure share link on AutoCare 360...</Text>
-          </View>
-        ) : errorMsg && !shareLink ? (
-          <View style={[styles.card, { gap: 10 }]}>
-            <Text style={[styles.cardTitle, { color: '#dc2626' }]}>
-              Could not create share link
+        {!shareLink ? (
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>No share link loaded</Text>
+            <Text style={[styles.detailLabel, { marginTop: 6 }]}>
+              Return to Secure Sharing Hub to select an existing link or create
+              a new one.
             </Text>
-            <Text style={styles.detailLabel}>{errorMsg}</Text>
             <TouchableOpacity
-              style={styles.shareButton}
-              onPress={createBackendLink}
+              style={[styles.primaryButton, { marginTop: 14 }]}
+              onPress={() => onDonePress?.()}
               activeOpacity={0.85}
             >
-              <Text style={styles.shareButtonText}>Retry</Text>
+              <Text style={styles.primaryButtonText}>Go to Sharing Hub</Text>
             </TouchableOpacity>
           </View>
         ) : (
-        <LinearGradient
-          colors={['#003566', '#004684', '#0056A2']}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={styles.linkHeroCard}
-        >
-          <View style={styles.linkHeroTopRow}>
-            <View
-              style={[
-                styles.createdPill,
-                isRevoked ? styles.revokedPill : null,
-              ]}
-            >
-              <Ionicons
-                name={isRevoked ? 'close-circle' : 'checkmark-circle'}
-                size={13}
-                color={isRevoked ? '#dc2626' : '#15803d'}
+          <>
+            {webUrlConfigError ? (
+              <InlineNotice tone="warning" message={webUrlConfigError} />
+            ) : null}
+
+            {errorMsg ? (
+              <InlineNotice
+                tone="error"
+                message={errorMsg}
+                onDismiss={() => setErrorMsg(null)}
               />
-              <Text
-                style={[
-                  styles.createdPillText,
-                  isRevoked ? styles.revokedPillText : null,
-                ]}
-              >
-                {isRevoked ? 'Revoked' : 'Secure link active'}
-              </Text>
-            </View>
+            ) : null}
 
-            <View style={styles.heroIconBadge}>
-              <Ionicons name="link-outline" size={18} color="#bae6fd" />
-            </View>
-          </View>
-
-          <View style={styles.urlBox}>
-            <Ionicons name="lock-closed" size={15} color="#bae6fd" />
-            <Text style={styles.urlText} numberOfLines={2}>
-              {shareUrl}
-            </Text>
-          </View>
-
-          {rawToken ? (
-            <TouchableOpacity
-              style={styles.copyButton}
-              onPress={handleCopyLink}
-              activeOpacity={0.85}
+            {/* SECURE LINK HERO CARD */}
+            <LinearGradient
+              colors={
+                isRevoked || isExpired
+                  ? ['#475569', '#334155']
+                  : ['#003566', '#004684', '#0056A2']
+              }
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={styles.linkHeroCard}
             >
-              <Ionicons
-                name={linkCopied ? 'checkmark-circle' : 'share-outline'}
-                size={16}
-                color={linkCopied ? '#15803d' : '#004684'}
-              />
-              <Text
-                style={[
-                  styles.copyButtonText,
-                  linkCopied ? styles.copyButtonTextCopied : null,
-                ]}
-              >
-                {linkCopied ? 'Shared' : 'Share / Copy link'}
-              </Text>
-            </TouchableOpacity>
-          ) : null}
-        </LinearGradient>
-        )}
+              <View style={styles.linkHeroTopRow}>
+                <View
+                  style={[
+                    styles.createdPill,
+                    !isActive ? styles.revokedPill : null,
+                  ]}
+                >
+                  <Ionicons
+                    name={isActive ? 'checkmark-circle' : 'close-circle'}
+                    size={13}
+                    color={isActive ? '#15803d' : '#dc2626'}
+                  />
+                  <Text
+                    style={[
+                      styles.createdPillText,
+                      !isActive ? styles.revokedPillText : null,
+                    ]}
+                  >
+                    {isRevoked
+                      ? 'Revoked'
+                      : isExpired
+                      ? 'Expired'
+                      : `Active · ${accessId}`}
+                  </Text>
+                </View>
 
-        {/* 5. RECIPIENT SUMMARY CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="person-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Recipient</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.detailsList}>
-            {recipientRows.map((row) => (
-              <View key={row.label} style={styles.detailRow}>
-                <Text style={styles.detailLabel}>{row.label}</Text>
-                <Text style={styles.detailValue}>{row.value}</Text>
+                <View style={styles.heroIconBadge}>
+                  <Ionicons name="link-outline" size={18} color="#bae6fd" />
+                </View>
               </View>
-            ))}
-          </View>
-        </View>
 
-        {/* 6. PROTECTION SUMMARY CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderSpread}>
-            <View style={styles.cardHeaderRow}>
-              <View style={styles.cardIconBox}>
+              <View style={styles.urlBox}>
+                <Ionicons name="lock-closed" size={15} color="#bae6fd" />
+                <Text style={styles.urlText} numberOfLines={3}>
+                  {shareUrl && isActive
+                    ? shareUrl
+                    : webUrlConfigError
+                    ? 'External web URL unavailable until EXPO_PUBLIC_WEB_BASE_URL is configured.'
+                    : `Access ID ${accessId} (raw share token is shown once at creation)`}
+                </Text>
+              </View>
+
+              {shareUrl && isActive ? (
+                <TouchableOpacity
+                  style={styles.copyButton}
+                  onPress={handleShareLink}
+                  activeOpacity={0.85}
+                >
+                  <Ionicons
+                    name={linkShared ? 'checkmark-circle' : 'share-outline'}
+                    size={16}
+                    color={linkShared ? '#15803d' : '#004684'}
+                  />
+                  <Text
+                    style={[
+                      styles.copyButtonText,
+                      linkShared ? styles.copyButtonTextCopied : null,
+                    ]}
+                  >
+                    {linkShared ? 'Link shared' : 'Share web viewer link'}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </LinearGradient>
+
+            {/* RECIPIENT SUMMARY */}
+            <View style={styles.card}>
+              <View style={styles.cardHeaderRow}>
+                <View style={styles.cardIconBox}>
+                  <Ionicons name="person-outline" size={17} color="#0056A2" />
+                </View>
+                <Text style={styles.cardTitle}>Recipient &amp; vehicle</Text>
+              </View>
+              <View style={styles.divider} />
+              <View style={styles.detailsList}>
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>Name / entity</Text>
+                  <Text style={styles.detailValue}>{recipientName}</Text>
+                </View>
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>Email</Text>
+                  <Text style={styles.detailValue}>{recipientEmail}</Text>
+                </View>
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>Vehicle</Text>
+                  <Text style={styles.detailValue}>{vehicleLabel}</Text>
+                </View>
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>Visible scope</Text>
+                  <Text style={styles.detailValue}>
+                    {formatAllowedSectionsSummary(
+                      shareLink.permissionLevel,
+                      shareLink.allowedSections
+                    )}
+                  </Text>
+                </View>
+              </View>
+            </View>
+
+            {/* ACCESS STATUS */}
+            <View style={styles.card}>
+              <View style={styles.cardHeaderRow}>
+                <View style={styles.cardIconBox}>
+                  <Ionicons
+                    name="shield-checkmark-outline"
+                    size={17}
+                    color="#0056A2"
+                  />
+                </View>
+                <Text style={styles.cardTitle}>Server access status</Text>
+              </View>
+              <View style={styles.divider} />
+              <View style={styles.detailsList}>
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>Status</Text>
+                  <Text
+                    style={[
+                      styles.detailValue,
+                      isActive ? styles.statusActive : styles.statusRevoked,
+                    ]}
+                  >
+                    {effectiveStatus.toUpperCase()}
+                  </Text>
+                </View>
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>Permission level</Text>
+                  <Text style={styles.detailValue}>
+                    {formatPermissionLevelLabel(shareLink.permissionLevel)}
+                  </Text>
+                </View>
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>Views used</Text>
+                  <Text style={styles.detailValue}>
+                    {shareLink.viewCount} / {maxViews}
+                  </Text>
+                </View>
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>Expires on</Text>
+                  <Text style={styles.detailValue}>
+                    {formatShortDate(shareLink.expiresAt)}
+                  </Text>
+                </View>
+              </View>
+            </View>
+
+            {/* ACTIONS */}
+            <View style={styles.actionsSection}>
+              <TouchableOpacity
+                style={styles.primaryButton}
+                onPress={() => onDonePress?.()}
+                activeOpacity={0.85}
+              >
                 <Ionicons
-                  name="shield-checkmark-outline"
-                  size={17}
-                  color="#0056A2"
+                  name="checkmark-circle-outline"
+                  size={18}
+                  color="#ffffff"
                 />
-              </View>
-              <Text style={styles.cardTitle}>Protection</Text>
+                <Text style={styles.primaryButtonText}>Done</Text>
+              </TouchableOpacity>
+
+              {isActive ? (
+                <TouchableOpacity
+                  style={[
+                    styles.revokeButton,
+                    revoking ? styles.disabledButton : null,
+                  ]}
+                  onPress={handleRevokeLink}
+                  disabled={revoking}
+                  activeOpacity={0.8}
+                >
+                  {revoking ? (
+                    <ActivityIndicator size="small" color="#dc2626" />
+                  ) : (
+                    <Ionicons name="ban-outline" size={16} color="#dc2626" />
+                  )}
+                  <Text style={styles.revokeButtonText}>
+                    {revoking ? 'Revoking...' : 'Revoke link'}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
-
-            <View style={styles.protectedBadge}>
-              <Ionicons name="shield-checkmark" size={12} color="#15803d" />
-              <Text style={styles.protectedBadgeText}>Protected</Text>
-            </View>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.detailsList}>
-            {protectionRows.map((row) => (
-              <View key={row.label} style={styles.detailRow}>
-                <Text style={styles.detailLabel}>{row.label}</Text>
-                <Text style={styles.detailValue}>{row.value}</Text>
-              </View>
-            ))}
-          </View>
-        </View>
-
-        {/* 7. ACCESS STATUS CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="pulse-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Access status</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.detailsList}>
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLabel}>Status</Text>
-              <Text
-                style={[
-                  styles.detailValue,
-                  isRevoked ? styles.statusRevoked : styles.statusActive,
-                ]}
-              >
-                {shareLink ? shareLink.status.toUpperCase() : 'PENDING'}
-              </Text>
-            </View>
-
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLabel}>Views used</Text>
-              <Text style={styles.detailValue}>
-                {shareLink?.viewCount ?? 0} / {maxViews}
-              </Text>
-            </View>
-
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLabel}>Expires</Text>
-              <Text style={styles.detailValue}>
-                {shareLink?.expiresAt ? formatShortDate(shareLink.expiresAt) : '—'}
-              </Text>
-            </View>
-          </View>
-        </View>
-
-        {/* 8. PRIMARY & SECONDARY ACTIONS */}
-        <View style={styles.actionsSection}>
-          {rawToken ? (
-            <TouchableOpacity
-              style={styles.shareButton}
-              onPress={handleShareLink}
-              activeOpacity={0.85}
-            >
-              <Ionicons name="share-outline" size={17} color="#ffffff" />
-              <Text style={styles.shareButtonText}>Share link</Text>
-            </TouchableOpacity>
-          ) : null}
-
-          <TouchableOpacity
-            style={styles.doneButton}
-            onPress={() => onDonePress?.()}
-            activeOpacity={0.8}
-          >
-            <Text style={styles.doneButtonText}>Done</Text>
-          </TouchableOpacity>
-
-          {shareLink && !isRevoked ? (
-            <TouchableOpacity
-              style={styles.revokeButton}
-              onPress={handleRevokeLink}
-              disabled={revoking}
-              activeOpacity={0.8}
-            >
-              <Ionicons name="ban-outline" size={16} color="#dc2626" />
-              <Text style={styles.revokeButtonText}>
-                {revoking ? 'Revoking...' : 'Revoke link'}
-              </Text>
-            </TouchableOpacity>
-          ) : null}
-
-          {errorMsg && shareLink ? (
-            <View style={styles.revokedNoticeBox}>
-              <Ionicons name="alert-circle" size={15} color="#b91c1c" />
-              <Text style={styles.revokedNoticeText}>{errorMsg}</Text>
-            </View>
-          ) : null}
-
-          {isRevoked ? (
-            <View style={styles.revokedNoticeBox}>
-              <Ionicons name="alert-circle" size={15} color="#b91c1c" />
-              <Text style={styles.revokedNoticeText}>
-                This share link has been revoked on the server.
-              </Text>
-            </View>
-          ) : null}
-        </View>
+          </>
+        )}
       </ScrollView>
 
-      {/* 9. OWNER SHARING / HEALTH SUBMODULE BOTTOM NAV (SHARING ACTIVE) */}
+      {/* BOTTOM NAV */}
       <View style={styles.bottomTabBar}>
         <TouchableOpacity
           style={styles.tabItem}
@@ -589,29 +510,17 @@ const styles = StyleSheet.create({
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
   },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
     borderColor: '#e2e8f0',
     alignItems: 'center',
     justifyContent: 'center',
-    position: 'relative',
-  },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
   },
   scrollView: {
     flex: 1,
@@ -621,6 +530,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 14,
     paddingBottom: 24,
+    gap: 14,
   },
   backButton: {
     flexDirection: 'row',
@@ -629,7 +539,6 @@ const styles = StyleSheet.create({
     gap: 2,
     paddingVertical: 4,
     paddingRight: 8,
-    marginBottom: 10,
   },
   backButtonText: {
     fontSize: 13.5,
@@ -637,14 +546,13 @@ const styles = StyleSheet.create({
     color: '#0056A2',
   },
   pageIntro: {
-    marginBottom: 14,
+    gap: 4,
   },
   eyebrow: {
     fontSize: 10.5,
     fontWeight: '700',
     letterSpacing: 0.9,
     color: '#0056A2',
-    marginBottom: 4,
   },
   pageTitle: {
     fontSize: 24,
@@ -652,12 +560,11 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#0f172a',
     letterSpacing: -0.3,
-    marginBottom: 5,
   },
   pageSubtitle: {
-    fontSize: 13,
-    lineHeight: 19,
+    fontSize: 13.5,
     color: '#475569',
+    lineHeight: 19,
   },
   stepSection: {
     backgroundColor: '#ffffff',
@@ -665,7 +572,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#e2e8f0',
     padding: 13,
-    marginBottom: 16,
   },
   stepLabel: {
     fontSize: 12.5,
@@ -686,32 +592,26 @@ const styles = StyleSheet.create({
     backgroundColor: '#0056A2',
   },
   linkHeroCard: {
-    borderRadius: 18,
-    padding: 18,
-    marginBottom: 14,
-    shadowColor: '#003566',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.2,
-    shadowRadius: 14,
-    elevation: 6,
+    borderRadius: 16,
+    padding: 16,
+    gap: 12,
   },
   linkHeroTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 14,
   },
   createdPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#dcfce7',
+    gap: 5,
+    backgroundColor: '#f0fdf4',
+    borderRadius: 999,
     paddingHorizontal: 10,
     paddingVertical: 4,
-    borderRadius: 999,
-    gap: 5,
   },
   revokedPill: {
-    backgroundColor: '#fee2e2',
+    backgroundColor: '#fef2f2',
   },
   createdPillText: {
     fontSize: 11.5,
@@ -725,39 +625,33 @@ const styles = StyleSheet.create({
     width: 34,
     height: 34,
     borderRadius: 10,
-    backgroundColor: 'rgba(255, 255, 255, 0.14)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.22)',
+    backgroundColor: 'rgba(255,255,255,0.14)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   urlBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.12)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.22)',
-    borderRadius: 12,
-    paddingVertical: 12,
-    paddingHorizontal: 13,
     gap: 8,
-    marginBottom: 14,
+    backgroundColor: 'rgba(0,0,0,0.2)',
+    borderRadius: 10,
+    padding: 11,
   },
   urlText: {
     flex: 1,
-    fontSize: 14.5,
-    fontWeight: '800',
+    fontSize: 12.5,
     color: '#ffffff',
-    letterSpacing: 0.2,
+    fontWeight: '600',
   },
   copyButton: {
-    height: 42,
     backgroundColor: '#ffffff',
-    borderRadius: 11,
+    borderRadius: 10,
+    paddingVertical: 11,
+    paddingHorizontal: 14,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 7,
   },
   copyButtonText: {
     fontSize: 13.5,
@@ -772,25 +666,12 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     borderWidth: 1,
     borderColor: '#e2e8f0',
-    padding: 16,
-    marginBottom: 14,
-    shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.03,
-    shadowRadius: 6,
-    elevation: 1,
+    padding: 15,
   },
   cardHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 9,
-    flexShrink: 1,
-  },
-  cardHeaderSpread: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
   },
   cardIconBox: {
     width: 30,
@@ -801,47 +682,27 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   cardTitle: {
-    fontSize: 15.5,
+    fontSize: 15,
     fontWeight: '800',
     color: '#0f172a',
-    flexShrink: 1,
-  },
-  protectedBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#f0fdf4',
-    borderWidth: 1,
-    borderColor: '#bbf7d0',
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-    borderRadius: 999,
-    gap: 4,
-    flexShrink: 0,
-  },
-  protectedBadgeText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#15803d',
   },
   divider: {
     height: 1,
     backgroundColor: '#f1f5f9',
-    marginVertical: 13,
+    marginVertical: 12,
   },
   detailsList: {
-    gap: 10,
+    gap: 9,
   },
   detailRow: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
     justifyContent: 'space-between',
     gap: 12,
   },
   detailLabel: {
     fontSize: 12.5,
-    fontWeight: '600',
     color: '#64748b',
-    flexShrink: 0,
+    fontWeight: '500',
   },
   detailValue: {
     fontSize: 13,
@@ -858,77 +719,44 @@ const styles = StyleSheet.create({
   },
   actionsSection: {
     gap: 10,
-    marginTop: 2,
-    marginBottom: 4,
   },
-  shareButton: {
-    height: 48,
+  primaryButton: {
     backgroundColor: '#0056A2',
     borderRadius: 12,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 7,
-    shadowColor: '#0056A2',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.18,
-    shadowRadius: 8,
-    elevation: 3,
+    gap: 8,
   },
-  shareButtonText: {
-    fontSize: 14,
+  primaryButtonText: {
+    fontSize: 14.5,
     fontWeight: '700',
     color: '#ffffff',
   },
-  doneButton: {
-    height: 46,
-    backgroundColor: '#ffffff',
-    borderWidth: 1.2,
-    borderColor: '#0056A2',
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  doneButtonText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#0056A2',
-  },
   revokeButton: {
-    height: 44,
     backgroundColor: '#fef2f2',
+    borderRadius: 12,
+    paddingVertical: 13,
+    paddingHorizontal: 16,
     borderWidth: 1,
     borderColor: '#fecaca',
-    borderRadius: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 7,
   },
   revokeButtonText: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '700',
     color: '#dc2626',
   },
-  revokedNoticeBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#fef2f2',
-    borderWidth: 1,
-    borderColor: '#fecaca',
-    borderRadius: 10,
-    paddingVertical: 9,
-    paddingHorizontal: 12,
-    gap: 7,
-  },
-  revokedNoticeText: {
-    flex: 1,
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#b91c1c',
+  disabledButton: {
+    opacity: 0.6,
   },
   bottomTabBar: {
-    height: 56,
+    height: 60,
     backgroundColor: '#ffffff',
     borderTopWidth: 1,
     borderTopColor: '#e2e8f0',
@@ -940,8 +768,7 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 6,
-    gap: 2,
+    gap: 3,
   },
   tabLabel: {
     fontSize: 11,

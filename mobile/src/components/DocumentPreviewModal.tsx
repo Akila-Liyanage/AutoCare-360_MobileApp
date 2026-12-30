@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -16,6 +16,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { File as ExpoFile, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { documentsService } from '../services/documents.service';
+import { APP_CONFIG, isTrustedApiUrl } from '../constants/config';
+import { sanitizeDiagnosticMessage } from '../services/apiClient';
 import { storage } from '../utils/storage';
 import {
   isImageFileNameOrMime,
@@ -76,7 +78,31 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
   const [downloading, setDownloading] = useState<boolean>(false);
   const [openingNative, setOpeningNative] = useState<boolean>(false);
   const [downloadedFile, setDownloadedFile] = useState<ExpoFile | null>(null);
+  const downloadedFileRef = useRef<ExpoFile | null>(null);
+  const downloadSeqRef = useRef<number>(0);
+  const isVisibleRef = useRef<boolean>(visible);
+  const isMountedRef = useRef<boolean>(true);
   const [fileError, setFileError] = useState<string | null>(null);
+
+  isVisibleRef.current = visible;
+
+  const deleteTempFileSafely = (file?: ExpoFile | null) => {
+    if (!file) return;
+    try {
+      if (file.exists) {
+        file.delete();
+      }
+    } catch {
+      // Safe best-effort cleanup for private cached document
+    }
+  };
+
+  const cleanupDownloadedFile = useCallback(() => {
+    downloadSeqRef.current += 1;
+    const existing = downloadedFileRef.current;
+    downloadedFileRef.current = null;
+    deleteTempFileSafely(existing);
+  }, []);
 
   const resolvedTitle = document?.title ?? title ?? 'Document preview';
   const resolvedDocId = document?.documentId ?? documentId;
@@ -110,6 +136,12 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
 
   const downloadAuthenticatedFile = useCallback(async () => {
     if (!authenticatedUrl) return;
+    if (!isTrustedApiUrl(authenticatedUrl, APP_CONFIG.API_BASE_URL)) {
+      setFileError('Blocked document download from an untrusted external origin.');
+      return;
+    }
+    cleanupDownloadedFile();
+    const seq = ++downloadSeqRef.current;
     setDownloading(true);
     setFileError(null);
     setDownloadedFile(null);
@@ -117,7 +149,9 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
       const tokens = await storage.getTokens();
       const accessToken = tokens?.access_token;
       if (!accessToken) {
-        setFileError('Authentication required to view this private document.');
+        if (seq === downloadSeqRef.current && isMountedRef.current) {
+          setFileError('Authentication required to view this private document.');
+        }
         return;
       }
 
@@ -133,20 +167,45 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
         },
         idempotent: true,
       });
+
+      // If modal closed, unmounted, logged out, or switched documents mid-download, delete immediately
+      const latestTokens = await storage.getTokens();
+      if (
+        !isMountedRef.current ||
+        !isVisibleRef.current ||
+        seq !== downloadSeqRef.current ||
+        latestTokens?.access_token !== accessToken
+      ) {
+        deleteTempFileSafely(saved);
+        return;
+      }
+
+      downloadedFileRef.current = saved;
       setDownloadedFile(saved);
     } catch (err) {
-      setFileError(
-        err instanceof Error && err.message
-          ? `Unable to load authenticated document: ${err.message}`
-          : 'Unable to fetch this document from AutoCare 360 storage.'
-      );
+      if (seq === downloadSeqRef.current && isMountedRef.current) {
+        setFileError(
+          `Unable to load authenticated document: ${sanitizeDiagnosticMessage(err)}`
+        );
+      }
     } finally {
-      setDownloading(false);
+      if (seq === downloadSeqRef.current && isMountedRef.current) {
+        setDownloading(false);
+      }
     }
-  }, [authenticatedUrl, isPdf, resolvedFileName]);
+  }, [authenticatedUrl, cleanupDownloadedFile, isPdf, resolvedFileName]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      cleanupDownloadedFile();
+    };
+  }, [cleanupDownloadedFile]);
 
   useEffect(() => {
     if (!visible) {
+      cleanupDownloadedFile();
       setShareFeedback(null);
       setDownloadedFile(null);
       setFileError(null);
@@ -158,15 +217,20 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
     if (authenticatedUrl && isImage) {
       downloadAuthenticatedFile();
     }
-  }, [visible, authenticatedUrl, isImage, downloadAuthenticatedFile]);
+  }, [visible, authenticatedUrl, isImage, downloadAuthenticatedFile, cleanupDownloadedFile]);
 
   const handleOpenInNativeViewer = async () => {
     if (openingNative) return;
     setOpeningNative(true);
     setFileError(null);
+    const seq = downloadSeqRef.current;
     try {
       let fileToOpen = downloadedFile;
       if (!fileToOpen && authenticatedUrl) {
+        if (!isTrustedApiUrl(authenticatedUrl, APP_CONFIG.API_BASE_URL)) {
+          setFileError('Blocked document download from an untrusted external origin.');
+          return;
+        }
         const tokens = await storage.getTokens();
         const accessToken = tokens?.access_token;
         if (!accessToken) {
@@ -182,6 +246,20 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
           headers: { Authorization: `Bearer ${accessToken}` },
           idempotent: true,
         });
+
+        const latestTokens = await storage.getTokens();
+        if (
+          !isMountedRef.current ||
+          !isVisibleRef.current ||
+          seq !== downloadSeqRef.current ||
+          latestTokens?.access_token !== accessToken
+        ) {
+          deleteTempFileSafely(fileToOpen);
+          return;
+        }
+
+        deleteTempFileSafely(downloadedFileRef.current);
+        downloadedFileRef.current = fileToOpen;
         setDownloadedFile(fileToOpen);
       }
 
@@ -276,7 +354,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
         />
 
         <SafeAreaView style={styles.safeAreaWrap} pointerEvents="box-none">
-          <View style={styles.panel}>
+          <View style={styles.panel} accessibilityViewIsModal>
             {/* HEADER */}
             <View style={styles.headerRow}>
               <View style={styles.headerIdentity}>

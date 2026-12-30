@@ -317,11 +317,69 @@ export interface ShareLinkCreateResult {
   rawToken: string;
 }
 
+export interface PublicShareSessionMeta {
+  id: string;
+  permissionLevel: SharePermissionLevel;
+  allowedSections: ShareAllowedSection[];
+  recipientName?: string;
+  purpose?: string;
+  expiresAt: string;
+  viewCount: number;
+}
+
+export interface PublicShareVehicle {
+  _id: string;
+  registrationNumber: string;
+  vin?: string;
+  engineNumber?: string;
+  ownerName?: string;
+  manufacturer: string;
+  model: string;
+  manufacturingYear?: number;
+  vehicleType?: string;
+  currentMileage?: number;
+  fuelType?: string;
+  transmission?: string;
+  color?: string;
+  registrationJurisdiction?: string;
+  status?: string;
+  imageUrl?: string;
+}
+
+export interface PublicShareWatermark {
+  recipientName: string;
+  accessId: string;
+  timestamp: string;
+  expiresAt: string;
+  purpose: string;
+}
+
+export interface PublicShareProtection {
+  allowDownload: boolean;
+  allowPrint: boolean;
+  allowCopy: boolean;
+  allowExport: boolean;
+  watermarkRequired: boolean;
+}
+
+export interface PublicShareHealthAssessment {
+  trustScore: number;
+  trustLevel: string;
+  odometerIntegrity: string;
+  anomalyDetected: boolean;
+  verifiedChecks: string;
+  lastServiceMileage?: number;
+}
+
 export interface PublicShareSession {
-  shareSession?: Record<string, unknown>;
-  vehicle?: Record<string, unknown>;
+  shareSession?: PublicShareSessionMeta;
+  vehicle?: PublicShareVehicle;
+  serviceRecords?: ServiceRecord[];
   services?: ServiceRecord[];
   documents?: VehicleDocument[];
+  watermark?: PublicShareWatermark;
+  protection?: PublicShareProtection;
+  healthAssessment?: PublicShareHealthAssessment;
 }
 
 export type NotificationPriority = 'low' | 'medium' | 'high';
@@ -345,6 +403,19 @@ export interface AppNotification {
   createdAt: string;
   updatedAt?: string;
 }
+
+export interface NotificationSettings {
+  inAppNotifications: boolean;
+  serviceReminders: boolean;
+  documentExpiryAlerts: boolean;
+  emailNotifications: boolean;
+  serviceEmails: boolean;
+  documentExpiryEmails: boolean;
+  quotationEmails: boolean;
+  transferEmails: boolean;
+}
+
+export type NotificationSettingsUpdatePayload = Partial<NotificationSettings>;
 
 export interface CreateNotificationPayload {
   vehicleId?: string;
@@ -597,11 +668,25 @@ export interface GarageInvoiceItem {
   total: number;
 }
 
+export type GarageInvoicePaymentStatus =
+  | 'unpaid'
+  | 'paid'
+  | 'partially_paid'
+  | 'cancelled';
+
 export interface GarageInvoice {
   _id: string;
   garageId: string;
   vehicleId: string | VehicleRefSummary;
-  serviceRecordId?: string | null;
+  serviceRecordId?:
+    | string
+    | {
+        _id: string;
+        serviceType?: string;
+        mileage?: number;
+        serviceDate?: string;
+      }
+    | null;
   invoiceNumber: string;
   items: GarageInvoiceItem[];
   labourCost: number;
@@ -609,6 +694,8 @@ export interface GarageInvoice {
   taxAmount?: number;
   discountAmount?: number;
   totalAmount: number;
+  paymentStatus?: GarageInvoicePaymentStatus;
+  issueDate?: string;
   dueDate?: string | null;
   serviceDate?: string;
   mileage?: number;
@@ -980,4 +1067,82 @@ export interface ServiceImportConfirmResult {
   success: boolean;
   alreadyLinked?: boolean;
   serviceRecord: ServiceRecord;
+}
+
+// ==================================================
+// PHASE 4 PARITY TYPES (Documents, Drafts, Garage Sharing/Audit)
+// ==================================================
+
+export interface UpdateVehicleDocumentPayload {
+  documentType?: string;
+  title?: string;
+  description?: string;
+  issueDate?: string | null;
+  expiryDate?: string | null;
+  notes?: string;
+}
+
+export interface NotificationDraftMetadata {
+  recipient?: string;
+  channels?: string;
+  scheduledTime?: string;
+  recurrence?: string;
+}
+
+export interface NotificationDraft extends AppNotification {
+  deliveryStatus: 'draft';
+  createdBy?: string;
+  draftMetadata?: NotificationDraftMetadata;
+}
+
+export interface SaveNotificationDraftPayload {
+  vehicleId?: string | null;
+  title?: string;
+  message?: string;
+  type?: string;
+  priority?: NotificationPriority;
+  reminderDate?: string | null;
+  dueDate?: string | null;
+  recipient?: string;
+  channels?: string;
+  scheduledTime?: string;
+  recurrence?: string;
+}
+
+export interface GarageShareLinkVehicle {
+  _id: string;
+  registrationNumber: string;
+  manufacturer: string;
+  model: string;
+  manufacturingYear?: number | null;
+}
+
+export interface GarageShareLink {
+  _id: string;
+  vehicle: GarageShareLinkVehicle | null;
+  permissionLevel: SharePermissionLevel;
+  allowedSections: ShareAllowedSection[];
+  status: ShareLinkStatus;
+  expiresAt: string | null;
+  viewCount: number;
+  maxViews: number | null;
+  lastAccessedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface GarageAuditLog {
+  _id: string;
+  action: string;
+  vehicleId?: string | VehicleRefSummary | null;
+  actorId?:
+    | string
+    | { _id: string; fullName?: string; email?: string; displayName?: string; role?: string }
+    | null;
+  actorRole?: string;
+  actorName?: string;
+  recipientInfo?: string;
+  status?: string;
+  details?: Record<string, unknown>;
+  createdAt: string;
 }

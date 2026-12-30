@@ -1,18 +1,26 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
+  Image,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
   StyleSheet,
   Text,
-  View,
   TextInput,
   TouchableOpacity,
-  ScrollView,
-  Image,
+  View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { VehicleItem } from './VehiclesScreen';
+import { vehiclesService } from '../services/vehicles.service';
+import { ApiError } from '../types/api.types';
+import { vehicleToVehicleItem } from '../types/domain.types';
+import { InlineNotice, NotificationBellButton } from '../components/ui';
 
 export type SecureLinkStep1Data = {
+  vehicleId: string;
   recipientName: string;
   recipientEmail: string;
   vehicle: string;
@@ -22,7 +30,9 @@ export type SecureLinkStep1Data = {
 export interface SecureLinkRecipientScreenProps {
   selectedVehicle?: VehicleItem | null;
   vehicles?: VehicleItem[];
+  unreadNotificationsCount?: number;
   initialDraft?: SecureLinkStep1Data | null;
+  onVehiclesLoaded?: (vehicles: VehicleItem[]) => void;
   onBackPress?: (currentDraft: SecureLinkStep1Data) => void;
   onNotificationsPress?: () => void;
   onMenuPress?: () => void;
@@ -36,18 +46,16 @@ export interface SecureLinkRecipientScreenProps {
 
 type ValidationErrors = Partial<
   Record<
-    'recipientName' | 'recipientEmail' | 'vehicle' | 'selectedRecords',
+    'recipientName' | 'recipientEmail' | 'vehicleId' | 'selectedRecords',
     string
   >
 >;
 
-const DEFAULT_VEHICLE_LABEL = 'WP ABC-1234 · Toyota Aqua';
-
 const RECORD_SCOPE_OPTIONS: string[] = [
-  '21 Sep service · 15 May service · emissions report',
-  'Complete service history',
-  'Latest verified service only',
-  'Maintenance + emissions records',
+  'Service history & verified documents',
+  'Service history only',
+  'Verified documents only',
+  'Full read-only passport',
 ];
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -61,7 +69,9 @@ export const SecureLinkRecipientScreen: React.FC<
 > = ({
   selectedVehicle,
   vehicles = [],
+  unreadNotificationsCount = 0,
   initialDraft,
+  onVehiclesLoaded,
   onBackPress,
   onNotificationsPress,
   onMenuPress,
@@ -72,38 +82,38 @@ export const SecureLinkRecipientScreen: React.FC<
   onSharingPress,
   onHealthPress,
 }) => {
-  const vehicleOptions = useMemo(() => {
-    const list: string[] = [DEFAULT_VEHICLE_LABEL];
-    if (selectedVehicle) {
-      const selectedLabel = formatOwnerVehicleLabel(selectedVehicle);
-      if (!list.includes(selectedLabel)) {
-        list.unshift(selectedLabel);
-      }
-    }
-    vehicles.forEach((v) => {
-      const label = formatOwnerVehicleLabel(v);
-      if (!list.includes(label)) {
-        list.push(label);
-      }
-    });
-    return list;
-  }, [selectedVehicle, vehicles]);
+  const [ownerVehicles, setOwnerVehicles] = useState<VehicleItem[]>(vehicles);
+  const [loadingVehicles, setLoadingVehicles] = useState<boolean>(
+    vehicles.length === 0
+  );
+  const [vehiclesError, setVehiclesError] = useState<string | null>(null);
 
-  const initialVehicle =
+  const initialVehObj =
+    (initialDraft?.vehicleId
+      ? vehicles.find((v) => v.id === initialDraft.vehicleId)
+      : undefined) ||
+    selectedVehicle ||
+    vehicles[0] ||
+    null;
+
+  const [vehicleId, setVehicleId] = useState<string>(
+    initialDraft?.vehicleId || initialVehObj?.id || ''
+  );
+  const [vehicle, setVehicle] = useState<string>(
     initialDraft?.vehicle ||
-    (selectedVehicle
-      ? formatOwnerVehicleLabel(selectedVehicle)
-      : DEFAULT_VEHICLE_LABEL);
-
+      (initialVehObj ? formatOwnerVehicleLabel(initialVehObj) : '')
+  );
   const [recipientName, setRecipientName] = useState<string>(
-    initialDraft?.recipientName ?? 'N. Fernando · Ceylinco Insurance'
+    initialDraft?.recipientName ?? ''
   );
   const [recipientEmail, setRecipientEmail] = useState<string>(
-    initialDraft?.recipientEmail ?? 'inspection@ceylinco.lk'
+    initialDraft?.recipientEmail ?? ''
   );
-  const [vehicle, setVehicle] = useState<string>(initialVehicle);
   const [selectedRecords, setSelectedRecords] = useState<string>(
-    initialDraft?.selectedRecords ?? RECORD_SCOPE_OPTIONS[0]
+    initialDraft?.selectedRecords &&
+      RECORD_SCOPE_OPTIONS.includes(initialDraft.selectedRecords)
+      ? initialDraft.selectedRecords
+      : RECORD_SCOPE_OPTIONS[0]
   );
 
   const [openDropdown, setOpenDropdown] = useState<
@@ -111,6 +121,47 @@ export const SecureLinkRecipientScreen: React.FC<
   >(null);
   const [errors, setErrors] = useState<ValidationErrors>({});
   const [draftSaved, setDraftSaved] = useState<boolean>(false);
+
+  const loadVehicles = useCallback(async () => {
+    setLoadingVehicles(true);
+    setVehiclesError(null);
+    try {
+      const apiVehicles = await vehiclesService.getVehicles();
+      const mapped = apiVehicles.map(vehicleToVehicleItem);
+      setOwnerVehicles(mapped);
+      onVehiclesLoaded?.(mapped);
+      if (!vehicleId && mapped.length > 0) {
+        const chosen =
+          (selectedVehicle
+            ? mapped.find((v) => v.id === selectedVehicle.id)
+            : undefined) || mapped[0];
+        setVehicleId(chosen.id);
+        setVehicle(formatOwnerVehicleLabel(chosen));
+      }
+    } catch (err) {
+      setVehiclesError(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to load your registered vehicles.'
+      );
+    } finally {
+      setLoadingVehicles(false);
+    }
+  }, [onVehiclesLoaded, selectedVehicle, vehicleId]);
+
+  useEffect(() => {
+    if (vehicles.length > 0) {
+      setOwnerVehicles(vehicles);
+      setLoadingVehicles(false);
+      if (!vehicleId) {
+        const chosen = selectedVehicle || vehicles[0];
+        setVehicleId(chosen.id);
+        setVehicle(formatOwnerVehicleLabel(chosen));
+      }
+    } else {
+      loadVehicles();
+    }
+  }, [vehicles, selectedVehicle, vehicleId, loadVehicles]);
 
   const clearFieldError = (field: keyof ValidationErrors) => {
     setErrors((prev) => {
@@ -122,6 +173,7 @@ export const SecureLinkRecipientScreen: React.FC<
   };
 
   const buildPayload = (): SecureLinkStep1Data => ({
+    vehicleId: vehicleId.trim(),
     recipientName: recipientName.trim(),
     recipientEmail: recipientEmail.trim(),
     vehicle: vehicle.trim(),
@@ -132,15 +184,15 @@ export const SecureLinkRecipientScreen: React.FC<
     const nextErrors: ValidationErrors = {};
 
     if (!recipientName.trim()) {
-      nextErrors.recipientName = 'Recipient name or entity is required.';
+      nextErrors.recipientName = 'Recipient name or organization is required.';
     }
     if (!recipientEmail.trim()) {
       nextErrors.recipientEmail = 'Recipient email address is required.';
     } else if (!EMAIL_REGEX.test(recipientEmail.trim())) {
       nextErrors.recipientEmail = 'Please enter a valid email address.';
     }
-    if (!vehicle.trim()) {
-      nextErrors.vehicle = 'Please select a vehicle.';
+    if (!vehicleId.trim()) {
+      nextErrors.vehicleId = 'Please select one of your registered vehicles.';
     }
     if (!selectedRecords.trim()) {
       nextErrors.selectedRecords = 'Please select a record scope.';
@@ -152,9 +204,7 @@ export const SecureLinkRecipientScreen: React.FC<
 
   const handleContinue = () => {
     setOpenDropdown(null);
-    if (!validateForm()) {
-      return;
-    }
+    if (!validateForm()) return;
     onContinuePress?.(buildPayload());
   };
 
@@ -166,7 +216,7 @@ export const SecureLinkRecipientScreen: React.FC<
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* 1. HEADER */}
+      {/* HEADER */}
       <View style={styles.headerBar}>
         <Image
           source={require('../../assets/autocare-logo.png')}
@@ -177,16 +227,10 @@ export const SecureLinkRecipientScreen: React.FC<
         />
 
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
             onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
-          </TouchableOpacity>
-
+          />
           <TouchableOpacity
             style={styles.headerIconButton}
             onPress={() => onMenuPress?.()}
@@ -198,308 +242,352 @@ export const SecureLinkRecipientScreen: React.FC<
         </View>
       </View>
 
-      {/* SCROLLABLE BODY */}
-      <ScrollView
-        style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
+      <KeyboardAvoidingView
+        style={styles.flexOne}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
-        {/* 2. BACK + PAGE INTRO */}
-        <TouchableOpacity
-          style={styles.backButton}
-          onPress={() => onBackPress?.(buildPayload())}
-          activeOpacity={0.7}
-          accessibilityLabel="Back to Secure Sharing Hub"
+        <ScrollView
+          style={styles.scrollView}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
         >
-          <Ionicons name="chevron-back" size={18} color="#0056A2" />
-          <Text style={styles.backButtonText}>Back</Text>
-        </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.backButton}
+            onPress={() => onBackPress?.(buildPayload())}
+            activeOpacity={0.7}
+            accessibilityLabel="Back to Secure Sharing Hub"
+          >
+            <Ionicons name="chevron-back" size={18} color="#0056A2" />
+            <Text style={styles.backButtonText}>Back</Text>
+          </TouchableOpacity>
 
-        <View style={styles.pageIntro}>
-          <Text style={styles.eyebrow}>BR-5 · SECURE LINK</Text>
-          <Text style={styles.pageTitle}>Recipient &amp; records</Text>
-          <View style={styles.vehicleSubtitleRow}>
-            <Ionicons name="car-sport-outline" size={14} color="#0056A2" />
-            <Text style={styles.vehicleSubtitleText} numberOfLines={1}>
-              {vehicle || DEFAULT_VEHICLE_LABEL}
-            </Text>
-          </View>
-        </View>
-
-        {/* 3. STEP INDICATOR */}
-        <View style={styles.stepSection}>
-          <Text style={styles.stepLabel}>
-            Step 1 of 3 · Recipient &amp; records
-          </Text>
-          <View style={styles.stepProgressRow}>
-            <View style={[styles.stepSegment, styles.stepSegmentActive]} />
-            <View style={[styles.stepSegment, styles.stepSegmentInactive]} />
-            <View style={[styles.stepSegment, styles.stepSegmentInactive]} />
-          </View>
-        </View>
-
-        {/* 4. RECIPIENT CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="person-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Recipient</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          {/* NAME / ENTITY */}
-          <View style={styles.fieldGroup}>
-            <Text style={styles.fieldLabel}>NAME / ENTITY</Text>
-            <View
-              style={[
-                styles.inputBox,
-                errors.recipientName ? styles.inputErrorBorder : null,
-              ]}
-            >
-              <Ionicons
-                name="business-outline"
-                size={16}
-                color="#64748b"
-                style={styles.inputIcon}
-              />
-              <TextInput
-                style={styles.textInput}
-                value={recipientName}
-                onChangeText={(text) => {
-                  setRecipientName(text);
-                  setDraftSaved(false);
-                  clearFieldError('recipientName');
-                }}
-                placeholder="N. Fernando · Ceylinco Insurance"
-                placeholderTextColor="#94a3b8"
-                accessibilityLabel="Recipient name or entity"
-              />
-            </View>
-            {errors.recipientName ? (
-              <Text style={styles.errorText}>{errors.recipientName}</Text>
-            ) : null}
-          </View>
-
-          {/* EMAIL */}
-          <View style={styles.fieldGroupLast}>
-            <Text style={styles.fieldLabel}>EMAIL</Text>
-            <View
-              style={[
-                styles.inputBox,
-                errors.recipientEmail ? styles.inputErrorBorder : null,
-              ]}
-            >
-              <Ionicons
-                name="mail-outline"
-                size={16}
-                color="#64748b"
-                style={styles.inputIcon}
-              />
-              <TextInput
-                style={styles.textInput}
-                value={recipientEmail}
-                onChangeText={(text) => {
-                  setRecipientEmail(text);
-                  setDraftSaved(false);
-                  clearFieldError('recipientEmail');
-                }}
-                autoCapitalize="none"
-                autoCorrect={false}
-                keyboardType="email-address"
-                placeholder="inspection@ceylinco.lk"
-                placeholderTextColor="#94a3b8"
-                accessibilityLabel="Recipient email"
-              />
-            </View>
-            {errors.recipientEmail ? (
-              <Text style={styles.errorText}>{errors.recipientEmail}</Text>
-            ) : null}
-          </View>
-        </View>
-
-        {/* 5. VEHICLE & RECORD SCOPE CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="shield-checkmark-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Vehicle &amp; record scope</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          {/* VEHICLE SELECTOR */}
-          <View style={styles.fieldGroup}>
-            <Text style={styles.fieldLabel}>VEHICLE</Text>
-            <TouchableOpacity
-              style={[
-                styles.selectorBox,
-                errors.vehicle ? styles.inputErrorBorder : null,
-              ]}
-              onPress={() =>
-                setOpenDropdown((prev) =>
-                  prev === 'vehicle' ? null : 'vehicle'
-                )
-              }
-              activeOpacity={0.8}
-              accessibilityLabel="Select vehicle"
-            >
-              <Text style={styles.selectorText} numberOfLines={1}>
-                {vehicle}
+          <View style={styles.pageIntro}>
+            <Text style={styles.eyebrow}>BR-5 · SECURE LINK</Text>
+            <Text style={styles.pageTitle}>Recipient &amp; records</Text>
+            <View style={styles.vehicleSubtitleRow}>
+              <Ionicons name="car-sport-outline" size={14} color="#0056A2" />
+              <Text style={styles.vehicleSubtitleText} numberOfLines={1}>
+                {vehicle || 'Select one of your registered vehicles'}
               </Text>
-              <Ionicons
-                name={openDropdown === 'vehicle' ? 'chevron-up' : 'chevron-down'}
-                size={18}
-                color="#64748b"
-              />
-            </TouchableOpacity>
-            {errors.vehicle ? (
-              <Text style={styles.errorText}>{errors.vehicle}</Text>
-            ) : null}
-
-            {openDropdown === 'vehicle' ? (
-              <View style={styles.dropdownMenu}>
-                {vehicleOptions.map((option, idx) => {
-                  const isSelected = option === vehicle;
-                  return (
-                    <TouchableOpacity
-                      key={option}
-                      style={[
-                        styles.dropdownOption,
-                        idx < vehicleOptions.length - 1
-                          ? styles.dropdownOptionBorder
-                          : null,
-                        isSelected ? styles.dropdownOptionSelected : null,
-                      ]}
-                      onPress={() => {
-                        setVehicle(option);
-                        setOpenDropdown(null);
-                        setDraftSaved(false);
-                        clearFieldError('vehicle');
-                      }}
-                      activeOpacity={0.75}
-                    >
-                      <Text
-                        style={[
-                          styles.dropdownOptionText,
-                          isSelected ? styles.dropdownOptionTextSelected : null,
-                        ]}
-                      >
-                        {option}
-                      </Text>
-                      {isSelected ? (
-                        <Ionicons name="checkmark" size={17} color="#0056A2" />
-                      ) : null}
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            ) : null}
+            </View>
           </View>
 
-          {/* SELECTED RECORDS SELECTOR */}
-          <View style={styles.fieldGroupLast}>
-            <Text style={styles.fieldLabel}>SELECTED RECORDS</Text>
+          <View style={styles.stepSection}>
+            <Text style={styles.stepLabel}>
+              Step 1 of 3 · Recipient &amp; records
+            </Text>
+            <View style={styles.stepProgressRow}>
+              <View style={[styles.stepSegment, styles.stepSegmentActive]} />
+              <View style={[styles.stepSegment, styles.stepSegmentInactive]} />
+              <View style={[styles.stepSegment, styles.stepSegmentInactive]} />
+            </View>
+          </View>
+
+          {vehiclesError ? (
+            <InlineNotice
+              tone="error"
+              message={vehiclesError}
+              actionLabel="Retry"
+              onAction={loadVehicles}
+            />
+          ) : null}
+
+          {/* RECIPIENT CARD */}
+          <View style={styles.card}>
+            <View style={styles.cardHeaderRow}>
+              <View style={styles.cardIconBox}>
+                <Ionicons name="person-outline" size={17} color="#0056A2" />
+              </View>
+              <Text style={styles.cardTitle}>Recipient</Text>
+            </View>
+
+            <View style={styles.divider} />
+
+            <View style={styles.fieldGroup}>
+              <Text style={styles.fieldLabel}>NAME / ENTITY</Text>
+              <View
+                style={[
+                  styles.inputBox,
+                  errors.recipientName ? styles.inputErrorBorder : null,
+                ]}
+              >
+                <Ionicons
+                  name="business-outline"
+                  size={16}
+                  color="#64748b"
+                  style={styles.inputIcon}
+                />
+                <TextInput
+                  style={styles.textInput}
+                  value={recipientName}
+                  onChangeText={(text) => {
+                    setRecipientName(text);
+                    setDraftSaved(false);
+                    clearFieldError('recipientName');
+                  }}
+                  placeholder="Enter recipient name or organization"
+                  placeholderTextColor="#94a3b8"
+                  accessibilityLabel="Recipient name or entity"
+                />
+              </View>
+              {errors.recipientName ? (
+                <Text style={styles.errorText}>{errors.recipientName}</Text>
+              ) : null}
+            </View>
+
+            <View style={styles.fieldGroupLast}>
+              <Text style={styles.fieldLabel}>EMAIL</Text>
+              <View
+                style={[
+                  styles.inputBox,
+                  errors.recipientEmail ? styles.inputErrorBorder : null,
+                ]}
+              >
+                <Ionicons
+                  name="mail-outline"
+                  size={16}
+                  color="#64748b"
+                  style={styles.inputIcon}
+                />
+                <TextInput
+                  style={styles.textInput}
+                  value={recipientEmail}
+                  onChangeText={(text) => {
+                    setRecipientEmail(text);
+                    setDraftSaved(false);
+                    clearFieldError('recipientEmail');
+                  }}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  keyboardType="email-address"
+                  placeholder="recipient@example.com"
+                  placeholderTextColor="#94a3b8"
+                  accessibilityLabel="Recipient email"
+                />
+              </View>
+              {errors.recipientEmail ? (
+                <Text style={styles.errorText}>{errors.recipientEmail}</Text>
+              ) : null}
+            </View>
+          </View>
+
+          {/* VEHICLE & RECORD SCOPE CARD */}
+          <View style={styles.card}>
+            <View style={styles.cardHeaderRow}>
+              <View style={styles.cardIconBox}>
+                <Ionicons
+                  name="shield-checkmark-outline"
+                  size={17}
+                  color="#0056A2"
+                />
+              </View>
+              <Text style={styles.cardTitle}>Vehicle &amp; record scope</Text>
+            </View>
+
+            <View style={styles.divider} />
+
+            <View style={styles.fieldGroup}>
+              <Text style={styles.fieldLabel}>VEHICLE</Text>
+              {loadingVehicles ? (
+                <View style={styles.loadingRow}>
+                  <ActivityIndicator size="small" color="#0056A2" />
+                  <Text style={styles.loadingText}>Loading your vehicles...</Text>
+                </View>
+              ) : ownerVehicles.length === 0 ? (
+                <InlineNotice
+                  tone="warning"
+                  message="No vehicles found. Register a vehicle before creating a secure link."
+                />
+              ) : (
+                <>
+                  <TouchableOpacity
+                    style={[
+                      styles.selectorBox,
+                      errors.vehicleId ? styles.inputErrorBorder : null,
+                    ]}
+                    onPress={() =>
+                      setOpenDropdown((prev) =>
+                        prev === 'vehicle' ? null : 'vehicle'
+                      )
+                    }
+                    activeOpacity={0.8}
+                    accessibilityLabel="Select vehicle"
+                  >
+                    <Text style={styles.selectorText} numberOfLines={1}>
+                      {vehicle || 'Select a vehicle'}
+                    </Text>
+                    <Ionicons
+                      name={
+                        openDropdown === 'vehicle'
+                          ? 'chevron-up'
+                          : 'chevron-down'
+                      }
+                      size={18}
+                      color="#64748b"
+                    />
+                  </TouchableOpacity>
+                  {openDropdown === 'vehicle' ? (
+                    <View style={styles.dropdownMenu}>
+                      {ownerVehicles.map((item, idx) => {
+                        const optionLabel = formatOwnerVehicleLabel(item);
+                        const isSelected = item.id === vehicleId;
+                        return (
+                          <TouchableOpacity
+                            key={item.id}
+                            style={[
+                              styles.dropdownOption,
+                              idx < ownerVehicles.length - 1
+                                ? styles.dropdownOptionBorder
+                                : null,
+                              isSelected ? styles.dropdownOptionSelected : null,
+                            ]}
+                            onPress={() => {
+                              setVehicleId(item.id);
+                              setVehicle(optionLabel);
+                              setOpenDropdown(null);
+                              setDraftSaved(false);
+                              clearFieldError('vehicleId');
+                            }}
+                            activeOpacity={0.75}
+                          >
+                            <Text
+                              style={[
+                                styles.dropdownOptionText,
+                                isSelected
+                                  ? styles.dropdownOptionTextSelected
+                                  : null,
+                              ]}
+                            >
+                              {optionLabel}
+                            </Text>
+                            {isSelected ? (
+                              <Ionicons
+                                name="checkmark"
+                                size={17}
+                                color="#0056A2"
+                              />
+                            ) : null}
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  ) : null}
+                </>
+              )}
+              {errors.vehicleId ? (
+                <Text style={styles.errorText}>{errors.vehicleId}</Text>
+              ) : null}
+            </View>
+
+            <View style={styles.fieldGroupLast}>
+              <Text style={styles.fieldLabel}>RECORD SCOPE</Text>
+              <TouchableOpacity
+                style={[
+                  styles.selectorBox,
+                  errors.selectedRecords ? styles.inputErrorBorder : null,
+                ]}
+                onPress={() =>
+                  setOpenDropdown((prev) =>
+                    prev === 'records' ? null : 'records'
+                  )
+                }
+                activeOpacity={0.8}
+                accessibilityLabel="Select record scope"
+              >
+                <Text style={styles.selectorText}>{selectedRecords}</Text>
+                <Ionicons
+                  name={
+                    openDropdown === 'records' ? 'chevron-up' : 'chevron-down'
+                  }
+                  size={18}
+                  color="#64748b"
+                />
+              </TouchableOpacity>
+              {errors.selectedRecords ? (
+                <Text style={styles.errorText}>{errors.selectedRecords}</Text>
+              ) : null}
+
+              {openDropdown === 'records' ? (
+                <View style={styles.dropdownMenu}>
+                  {RECORD_SCOPE_OPTIONS.map((option, idx) => {
+                    const isSelected = option === selectedRecords;
+                    return (
+                      <TouchableOpacity
+                        key={option}
+                        style={[
+                          styles.dropdownOption,
+                          idx < RECORD_SCOPE_OPTIONS.length - 1
+                            ? styles.dropdownOptionBorder
+                            : null,
+                          isSelected ? styles.dropdownOptionSelected : null,
+                        ]}
+                        onPress={() => {
+                          setSelectedRecords(option);
+                          setOpenDropdown(null);
+                          setDraftSaved(false);
+                          clearFieldError('selectedRecords');
+                        }}
+                        activeOpacity={0.75}
+                      >
+                        <Text
+                          style={[
+                            styles.dropdownOptionText,
+                            isSelected
+                              ? styles.dropdownOptionTextSelected
+                              : null,
+                          ]}
+                        >
+                          {option}
+                        </Text>
+                        {isSelected ? (
+                          <Ionicons name="checkmark" size={17} color="#0056A2" />
+                        ) : null}
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              ) : null}
+            </View>
+          </View>
+
+          {/* ACTIONS */}
+          <View style={styles.actionsSection}>
             <TouchableOpacity
               style={[
-                styles.selectorBox,
-                errors.selectedRecords ? styles.inputErrorBorder : null,
+                styles.continueButton,
+                ownerVehicles.length === 0 ? styles.disabledButton : null,
               ]}
-              onPress={() =>
-                setOpenDropdown((prev) =>
-                  prev === 'records' ? null : 'records'
-                )
-              }
-              activeOpacity={0.8}
-              accessibilityLabel="Select record scope"
+              onPress={handleContinue}
+              disabled={ownerVehicles.length === 0}
+              activeOpacity={0.85}
             >
-              <Text style={styles.selectorText}>{selectedRecords}</Text>
-              <Ionicons
-                name={openDropdown === 'records' ? 'chevron-up' : 'chevron-down'}
-                size={18}
-                color="#64748b"
-              />
+              <Text style={styles.continueButtonText}>
+                Continue to protection
+              </Text>
+              <Ionicons name="arrow-forward" size={16} color="#ffffff" />
             </TouchableOpacity>
-            {errors.selectedRecords ? (
-              <Text style={styles.errorText}>{errors.selectedRecords}</Text>
-            ) : null}
 
-            {openDropdown === 'records' ? (
-              <View style={styles.dropdownMenu}>
-                {RECORD_SCOPE_OPTIONS.map((option, idx) => {
-                  const isSelected = option === selectedRecords;
-                  return (
-                    <TouchableOpacity
-                      key={option}
-                      style={[
-                        styles.dropdownOption,
-                        idx < RECORD_SCOPE_OPTIONS.length - 1
-                          ? styles.dropdownOptionBorder
-                          : null,
-                        isSelected ? styles.dropdownOptionSelected : null,
-                      ]}
-                      onPress={() => {
-                        setSelectedRecords(option);
-                        setOpenDropdown(null);
-                        setDraftSaved(false);
-                        clearFieldError('selectedRecords');
-                      }}
-                      activeOpacity={0.75}
-                    >
-                      <Text
-                        style={[
-                          styles.dropdownOptionText,
-                          isSelected ? styles.dropdownOptionTextSelected : null,
-                        ]}
-                      >
-                        {option}
-                      </Text>
-                      {isSelected ? (
-                        <Ionicons name="checkmark" size={17} color="#0056A2" />
-                      ) : null}
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
+            <TouchableOpacity
+              style={styles.saveDraftButton}
+              onPress={handleSaveDraft}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="bookmark-outline" size={16} color="#0056A2" />
+              <Text style={styles.saveDraftButtonText}>Save draft</Text>
+            </TouchableOpacity>
+
+            {draftSaved ? (
+              <InlineNotice
+                tone="success"
+                message="Draft saved for this session."
+              />
             ) : null}
           </View>
-        </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
 
-        {/* 6. PRIMARY & SECONDARY ACTIONS */}
-        <View style={styles.actionsSection}>
-          <TouchableOpacity
-            style={styles.continueButton}
-            onPress={handleContinue}
-            activeOpacity={0.85}
-          >
-            <Text style={styles.continueButtonText}>
-              Continue to protection
-            </Text>
-            <Ionicons name="arrow-forward" size={16} color="#ffffff" />
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.saveDraftButton}
-            onPress={handleSaveDraft}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="bookmark-outline" size={16} color="#0056A2" />
-            <Text style={styles.saveDraftButtonText}>Save draft</Text>
-          </TouchableOpacity>
-
-          {draftSaved ? (
-            <View style={styles.draftHintRow}>
-              <Ionicons name="checkmark-circle" size={14} color="#15803d" />
-              <Text style={styles.draftHintText}>Draft saved locally</Text>
-            </View>
-          ) : null}
-        </View>
-      </ScrollView>
-
-      {/* 7. OWNER SHARING / HEALTH SUBMODULE BOTTOM NAV (SHARING ACTIVE) */}
+      {/* BOTTOM NAV */}
       <View style={styles.bottomTabBar}>
         <TouchableOpacity
           style={styles.tabItem}
@@ -550,6 +638,9 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#ffffff',
   },
+  flexOne: {
+    flex: 1,
+  },
   headerBar: {
     height: 58,
     backgroundColor: '#ffffff',
@@ -570,26 +661,14 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
     borderColor: '#e2e8f0',
     alignItems: 'center',
     justifyContent: 'center',
-    position: 'relative',
-  },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
   },
   scrollView: {
     flex: 1,
@@ -679,11 +758,6 @@ const styles = StyleSheet.create({
     borderColor: '#e2e8f0',
     padding: 16,
     marginBottom: 14,
-    shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.03,
-    shadowRadius: 6,
-    elevation: 1,
   },
   cardHeaderRow: {
     flexDirection: 'row',
@@ -708,6 +782,16 @@ const styles = StyleSheet.create({
     height: 1,
     backgroundColor: '#f1f5f9',
     marginVertical: 13,
+  },
+  loadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 8,
+  },
+  loadingText: {
+    fontSize: 13,
+    color: '#475569',
   },
   fieldGroup: {
     marginBottom: 13,
@@ -798,10 +882,9 @@ const styles = StyleSheet.create({
   },
   dropdownOptionText: {
     flex: 1,
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: 13.5,
     fontWeight: '600',
-    color: '#0f172a',
+    color: '#334155',
   },
   dropdownOptionTextSelected: {
     color: '#0056A2',
@@ -810,57 +893,44 @@ const styles = StyleSheet.create({
   actionsSection: {
     gap: 10,
     marginTop: 4,
-    marginBottom: 4,
   },
   continueButton: {
-    height: 48,
     backgroundColor: '#0056A2',
     borderRadius: 12,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 7,
-    shadowColor: '#0056A2',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.18,
-    shadowRadius: 8,
-    elevation: 3,
+    gap: 8,
+  },
+  disabledButton: {
+    opacity: 0.5,
   },
   continueButtonText: {
-    fontSize: 14,
+    fontSize: 14.5,
     fontWeight: '700',
     color: '#ffffff',
   },
   saveDraftButton: {
-    height: 46,
     backgroundColor: '#ffffff',
-    borderWidth: 1.2,
-    borderColor: '#0056A2',
     borderRadius: 12,
+    paddingVertical: 13,
+    paddingHorizontal: 16,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 7,
   },
   saveDraftButtonText: {
-    fontSize: 13.5,
+    fontSize: 14,
     fontWeight: '700',
     color: '#0056A2',
   },
-  draftHintRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    paddingTop: 2,
-  },
-  draftHintText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#15803d',
-  },
   bottomTabBar: {
-    height: 56,
+    height: 60,
     backgroundColor: '#ffffff',
     borderTopWidth: 1,
     borderTopColor: '#e2e8f0',
@@ -872,8 +942,7 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 6,
-    gap: 2,
+    gap: 3,
   },
   tabLabel: {
     fontSize: 11,

@@ -149,7 +149,7 @@ async function main() {
     assert.strictEqual(isValidServiceImportToken(VALID_HEX_TOKEN), true);
   });
 
-  await runTest('QR parser accepts raw 64-hex, custom scheme, and HTTPS service-import URLs', async () => {
+  await runTest('QR parser accepts raw 64-hex, custom scheme, service-import, and Web Garage service-history/services URLs', async () => {
     const r1 = parseServiceImportQrPayload(VALID_HEX_TOKEN.toUpperCase());
     assert.strictEqual(r1.valid, true);
     if (r1.valid) assert.strictEqual(r1.token, VALID_HEX_TOKEN);
@@ -157,6 +157,10 @@ async function main() {
     const r2 = parseServiceImportQrPayload(`autocare360://service-import/${VALID_HEX_TOKEN}`);
     assert.strictEqual(r2.valid, true);
     if (r2.valid) assert.strictEqual(r2.token, VALID_HEX_TOKEN);
+
+    const r2q = parseServiceImportQrPayload(`autocare360://service-import?token=${VALID_HEX_TOKEN}`);
+    assert.strictEqual(r2q.valid, true);
+    if (r2q.valid) assert.strictEqual(r2q.token, VALID_HEX_TOKEN);
 
     const r3 = parseServiceImportQrPayload(
       `https://autocare360.lk/service-import?token=${VALID_HEX_TOKEN}`
@@ -168,13 +172,35 @@ async function main() {
       `https://autocare360.lk/app/service-import/${VALID_HEX_TOKEN}`
     );
     assert.strictEqual(r4.valid, true);
+    if (r4.valid) assert.strictEqual(r4.token, VALID_HEX_TOKEN);
+
+    // Web Garage QR format: /service-history?importToken=<64-hex>
+    const r5 = parseServiceImportQrPayload(
+      `http://localhost:5173/service-history?importToken=${VALID_HEX_TOKEN}`
+    );
+    assert.strictEqual(r5.valid, true);
+    if (r5.valid) assert.strictEqual(r5.token, VALID_HEX_TOKEN);
+
+    // Web alternate route: /services?importToken=<64-hex>
+    const r6 = parseServiceImportQrPayload(
+      `https://autocare360.lk/services?importToken=${VALID_HEX_TOKEN.toUpperCase()}&source=qr`
+    );
+    assert.strictEqual(r6.valid, true);
+    if (r6.valid) assert.strictEqual(r6.token, VALID_HEX_TOKEN);
   });
 
-  await runTest('QR parser strictly rejects arbitrary URLs, javascript: schemes, JWTs, and malformed tokens', async () => {
+  await runTest('QR parser strictly rejects unrelated URLs, missing importToken, invalid-length, and non-hex tokens', async () => {
     for (const bad of [
       '',
       '   ',
       'https://evil.example.com/phish',
+      `https://autocare360.lk/profile?importToken=${VALID_HEX_TOKEN}`,
+      'https://autocare360.lk/service-history',
+      'https://autocare360.lk/service-history?importToken=',
+      'https://autocare360.lk/service-history?importToken=abc123',
+      `https://autocare360.lk/services?importToken=${'g'.repeat(64)}`,
+      `https://autocare360.lk/service-history?importToken=${'a'.repeat(63)}`,
+      `https://autocare360.lk/service-history?importToken=${'a'.repeat(65)}`,
       'javascript:alert(1)',
       'data:text/html,<script>alert(1)</script>',
       'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjMifQ.sig',

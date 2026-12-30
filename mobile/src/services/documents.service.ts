@@ -1,6 +1,9 @@
 import { apiClient, buildApiUrl } from './apiClient';
 import { APP_CONFIG } from '../constants/config';
-import { VehicleDocument } from '../types/domain.types';
+import {
+  UpdateVehicleDocumentPayload,
+  VehicleDocument,
+} from '../types/domain.types';
 
 interface ApiEnvelope<T> {
   success: boolean;
@@ -38,6 +41,31 @@ export const documentsService = {
       { timeoutMs: 30000 }
     );
     return res.data.document;
+  },
+
+  /**
+   * Update supported vehicle document metadata (metadata-only; file replacement requires a new upload).
+   * PATCH /api/documents/:id
+   */
+  async updateVehicleDocument(
+    documentId: string,
+    payload: UpdateVehicleDocumentPayload
+  ): Promise<VehicleDocument> {
+    const res = await apiClient.patch<ApiEnvelope<{ document: VehicleDocument }>>(
+      `/api/documents/${encodeURIComponent(documentId)}`,
+      payload
+    );
+    return res.data.document;
+  },
+
+  /**
+   * Delete a vehicle document and its stored server file.
+   * DELETE /api/documents/:id
+   */
+  async deleteVehicleDocument(documentId: string): Promise<void> {
+    await apiClient.delete<ApiEnvelope<Record<string, unknown>>>(
+      `/api/documents/${encodeURIComponent(documentId)}`
+    );
   },
 
   /**

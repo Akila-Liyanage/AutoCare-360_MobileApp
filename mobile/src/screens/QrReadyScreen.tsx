@@ -1,32 +1,44 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
+  ScrollView,
+  Share,
   StyleSheet,
   Text,
-  View,
   TouchableOpacity,
-  ScrollView,
-  Image,
-  Share,
+  View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import QRCode from 'react-native-qrcode-svg';
+import { File as ExpoFile, Paths } from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
 import { QrConfigData } from './QrConfigureScreen';
 import { VehicleItem } from './VehiclesScreen';
 import { sharingService } from '../services/sharing.service';
-import { ApiError } from '../types/api.types';
 import {
   formatShortDate,
   formatVehicleRefLabel,
   ShareLink,
+  ShareLinkCreateResult,
 } from '../types/domain.types';
+import {
+  formatAllowedSectionsSummary,
+  formatPermissionLevelLabel,
+  formatShareAccessId,
+  mapShareApiErrorMessage,
+  resolveEffectiveShareStatus,
+} from '../utils/sharing';
+import { InlineNotice, NotificationBellButton } from '../components/ui';
 
 export interface QrReadyScreenProps {
   selectedVehicle?: VehicleItem | null;
-  vehicles?: VehicleItem[];
   qrConfig?: QrConfigData | null;
+  createdResult?: ShareLinkCreateResult | null;
   existingLink?: ShareLink | null;
+  unreadNotificationsCount?: number;
+  onLinkUpdated?: (updated: ShareLink) => void;
   onBackPress?: () => void;
   onDonePress?: () => void;
   onNotificationsPress?: () => void;
@@ -37,20 +49,17 @@ export interface QrReadyScreenProps {
   onHealthPress?: () => void;
 }
 
-const computeQrExpiryIso = (expiresIn?: string): string => {
-  const lower = (expiresIn || '').toLowerCase();
-  let hours = 48;
-  if (lower.includes('24')) hours = 24;
-  else if (lower.includes('72')) hours = 72;
-  else if (lower.includes('7')) hours = 24 * 7;
-  return new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
-};
+interface QrSvgHandle {
+  toDataURL: (callback: (base64Png: string) => void) => void;
+}
 
 export const QrReadyScreen: React.FC<QrReadyScreenProps> = ({
   selectedVehicle,
-  vehicles = [],
   qrConfig,
+  createdResult,
   existingLink,
+  unreadNotificationsCount = 0,
+  onLinkUpdated,
   onBackPress,
   onDonePress,
   onNotificationsPress,
@@ -60,137 +69,148 @@ export const QrReadyScreen: React.FC<QrReadyScreenProps> = ({
   onSharingPress,
   onHealthPress,
 }) => {
-  const [shareLink, setShareLink] = useState<ShareLink | null>(existingLink ?? null);
-  const [rawToken, setRawToken] = useState<string | null>(null);
-  const [creating, setCreating] = useState<boolean>(!existingLink);
+  const initialLink = existingLink ?? createdResult?.shareLink ?? null;
+  const rawToken = existingLink ? null : createdResult?.rawToken ?? null;
+
+  const [shareLink, setShareLink] = useState<ShareLink | null>(initialLink);
   const [revoking, setRevoking] = useState<boolean>(false);
+  const [exportingQr, setExportingQr] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [saveNotice, setSaveNotice] = useState<boolean>(false);
-
-  const resolveVehicleId = (): string | undefined => {
-    if (selectedVehicle?.id) return selectedVehicle.id;
-    if (qrConfig?.vehicle) {
-      const found = vehicles.find(
-        (v) =>
-          qrConfig.vehicle.includes(v.registration) ||
-          qrConfig.vehicle.includes(v.name)
-      );
-      if (found) return found.id;
-    }
-    return vehicles[0]?.id;
-  };
-
-  const createQrToken = useCallback(async () => {
-    const targetVehicleId = resolveVehicleId();
-    if (!targetVehicleId) {
-      setCreating(false);
-      setErrorMsg('Register or select a vehicle before creating a share token.');
-      return;
-    }
-    setCreating(true);
-    setErrorMsg(null);
-    try {
-      const parsedMax = qrConfig?.maxScans ? Number(qrConfig.maxScans) : undefined;
-      const res = await sharingService.createShareLink({
-        vehicleId: targetVehicleId,
-        purpose: qrConfig?.purpose?.trim() || 'QR Vehicle Verification',
-        permissionLevel: 'selected',
-        allowedSections: ['services', 'documents'],
-        expiresAt: computeQrExpiryIso(qrConfig?.expiresIn),
-        maxViews:
-          parsedMax && Number.isFinite(parsedMax) && parsedMax >= 1
-            ? parsedMax
-            : undefined,
-      });
-      setShareLink(res.shareLink);
-      setRawToken(res.rawToken);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof ApiError
-          ? err.message
-          : 'Unable to create share token right now.'
-      );
-    } finally {
-      setCreating(false);
-    }
-  }, [selectedVehicle?.id, qrConfig, vehicles]);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const qrSvgRef = useRef<QrSvgHandle | null>(null);
 
   useEffect(() => {
-    if (existingLink) {
-      setShareLink(existingLink);
-      setCreating(false);
-    } else {
-      createQrToken();
-    }
-  }, [existingLink]);
+    setShareLink(existingLink ?? createdResult?.shareLink ?? null);
+  }, [existingLink, createdResult]);
 
-  const isRevoked = shareLink?.status === 'revoked';
-  const purpose = shareLink?.purpose || qrConfig?.purpose || 'Vehicle verification';
+  const effectiveStatus = resolveEffectiveShareStatus(shareLink);
+  const isRevoked = effectiveStatus === 'revoked';
+  const isExpired = effectiveStatus === 'expired';
+  const isActive = effectiveStatus === 'active';
+
+  const webUrlResult = rawToken
+    ? sharingService.resolvePublicShareUrl(rawToken)
+    : { url: null, error: null };
+  const shareUrl = webUrlResult.url;
+  const webUrlConfigError =
+    rawToken && isActive && !shareUrl ? webUrlResult.error : null;
+
+  const accessId = formatShareAccessId(shareLink?._id);
+  const purpose =
+    shareLink?.purpose || qrConfig?.purpose || 'Vehicle verification';
   const vehicle = shareLink
     ? formatVehicleRefLabel(
         shareLink.vehicleId,
-        selectedVehicle
-          ? `${selectedVehicle.registration} · ${selectedVehicle.name}`
-          : 'Registered vehicle'
+        qrConfig?.vehicle ||
+          (selectedVehicle
+            ? `${selectedVehicle.registration} · ${selectedVehicle.name}`
+            : 'Registered vehicle')
       )
     : qrConfig?.vehicle || 'Registered vehicle';
-  const selectedRecords =
-    shareLink?.allowedSections?.length
-      ? shareLink.allowedSections.join(', ')
-      : 'services, documents';
-  const maxScans = shareLink?.maxViews ? String(shareLink.maxViews) : 'Unlimited';
-  const shareUrl = rawToken
-    ? sharingService.buildPublicShareUrl(rawToken)
-    : '';
+  const maxScans = shareLink?.maxViews
+    ? String(shareLink.maxViews)
+    : 'Unlimited';
 
-  const handleShareQr = async () => {
-    if (!shareUrl) return;
+  const handleShareQrLink = async () => {
+    if (!shareUrl || !isActive) return;
     try {
       await Share.share({
-        message: `AutoCare 360 protected vehicle share\nPurpose: ${purpose}\nVehicle: ${vehicle}\nLink: ${shareUrl}`,
+        message: [
+          `AutoCare 360 Protected Vehicle QR (${accessId})`,
+          `Purpose: ${purpose}`,
+          `Vehicle: ${vehicle}`,
+          `Expires: ${formatShortDate(shareLink?.expiresAt)}`,
+          `View Link: ${shareUrl}`,
+        ].join('\n'),
       });
     } catch {
-      // Safe no-op
+      // Safe no-op if native share sheet is dismissed
     }
   };
 
-  const handleSaveQr = () => {
-    setSaveNotice(true);
+  const handleExportQrImage = async () => {
+    if (exportingQr || !shareUrl || !isActive) return;
+    if (!qrSvgRef.current || typeof qrSvgRef.current.toDataURL !== 'function') {
+      setErrorMsg(
+        'QR image renderer is not ready yet. Please try again or share the web link.'
+      );
+      return;
+    }
+
+    setExportingQr(true);
+    setErrorMsg(null);
+    setStatusNotice(null);
+
+    try {
+      const base64Png = await new Promise<string>((resolve, reject) => {
+        try {
+          qrSvgRef.current?.toDataURL((data: string) => {
+            if (data && data.trim()) {
+              resolve(data.trim());
+            } else {
+              reject(new Error('QR encoder returned empty image data.'));
+            }
+          });
+        } catch (err) {
+          reject(err);
+        }
+      });
+
+      const fileName = `autocare360_qr_${accessId.toLowerCase()}.png`;
+      const destFile = new ExpoFile(Paths.cache, fileName);
+      await destFile.write(base64Png, { encoding: 'base64' });
+
+      const sharingAvailable = await Sharing.isAvailableAsync();
+      if (!sharingAvailable) {
+        setErrorMsg(
+          'Native image export/share sheet is not available on this device. Use Share web viewer link instead.'
+        );
+        return;
+      }
+
+      await Sharing.shareAsync(destFile.uri, {
+        mimeType: 'image/png',
+        dialogTitle: `Save or share QR (${accessId})`,
+      });
+      setStatusNotice('QR PNG image prepared for device save/share sheet.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error && err.message
+          ? `Unable to export QR image: ${err.message}`
+          : 'Unable to export QR PNG image right now.'
+      );
+    } finally {
+      setExportingQr(false);
+    }
   };
 
   const handleRevokeQr = async () => {
-    if (!shareLink?._id || revoking || isRevoked) return;
+    if (!shareLink?._id || revoking || !isActive) return;
     setRevoking(true);
     setErrorMsg(null);
+    setStatusNotice(null);
     try {
       const updated = await sharingService.revokeShareLink(shareLink._id);
-      setShareLink(updated);
-      setSaveNotice(false);
+      const merged: ShareLink = {
+        ...shareLink,
+        ...updated,
+        vehicleId: shareLink.vehicleId,
+      };
+      setShareLink(merged);
+      onLinkUpdated?.(merged);
+      setStatusNotice('QR share access revoked on AutoCare 360 (HTTP 403).');
     } catch (err) {
       setErrorMsg(
-        err instanceof ApiError
-          ? err.message
-          : 'Unable to revoke share token right now.'
+        mapShareApiErrorMessage(err, 'Unable to revoke share token right now.')
       );
     } finally {
       setRevoking(false);
     }
   };
 
-  const accessDetailRows: Array<{ label: string; value: string }> = [
-    { label: 'Purpose', value: purpose },
-    { label: 'Vehicle', value: vehicle },
-    { label: 'Sections', value: selectedRecords },
-    {
-      label: 'Expires on',
-      value: shareLink?.expiresAt ? formatShortDate(shareLink.expiresAt) : '—',
-    },
-    { label: 'Maximum views', value: maxScans },
-  ];
-
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* 1. HEADER */}
+      {/* HEADER */}
       <View style={styles.headerBar}>
         <Image
           source={require('../../assets/autocare-logo.png')}
@@ -201,15 +221,10 @@ export const QrReadyScreen: React.FC<QrReadyScreenProps> = ({
         />
 
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
             onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
-          </TouchableOpacity>
+          />
 
           <TouchableOpacity
             style={styles.headerIconButton}
@@ -222,18 +237,16 @@ export const QrReadyScreen: React.FC<QrReadyScreenProps> = ({
         </View>
       </View>
 
-      {/* SCROLLABLE BODY */}
       <ScrollView
         style={styles.scrollView}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* 2. BACK + PAGE INTRO */}
         <TouchableOpacity
           style={styles.backButton}
           onPress={() => onBackPress?.()}
           activeOpacity={0.7}
-          accessibilityLabel="Back to Configure QR Access"
+          accessibilityLabel="Back"
         >
           <Ionicons name="chevron-back" size={18} color="#0056A2" />
           <Text style={styles.backButtonText}>Back</Text>
@@ -241,256 +254,292 @@ export const QrReadyScreen: React.FC<QrReadyScreenProps> = ({
 
         <View style={styles.pageIntro}>
           <Text style={styles.eyebrow}>BR-5 · QR SHARING</Text>
-          <Text style={styles.pageTitle}>QR ready</Text>
+          <Text style={styles.pageTitle}>
+            {isRevoked
+              ? 'QR revoked'
+              : isExpired
+              ? 'QR expired'
+              : 'QR ready'}
+          </Text>
           <Text style={styles.pageSubtitle}>
-            Your protected vehicle record QR code is ready to share.
+            {isActive
+              ? 'Scan this code to open the protected AutoCare 360 web passport.'
+              : 'This QR code is inactive and blocked on the server.'}
           </Text>
         </View>
 
-        {/* 3. REAL BACKEND TOKEN + HONEST PHASE F QR VISUAL PLACEHOLDER */}
-        {creating ? (
-          <View style={[styles.qrHeroCard, { paddingVertical: 28, gap: 10 }]}>
-            <ActivityIndicator size="large" color="#0056A2" />
-            <Text style={styles.qrHelper}>Generating secure share token...</Text>
-          </View>
-        ) : errorMsg && !shareLink ? (
-          <View style={[styles.qrHeroCard, { gap: 10 }]}>
-            <Text style={[styles.heroPurpose, { color: '#dc2626' }]}>
-              Could not generate share token
+        {!shareLink ? (
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>No QR token loaded</Text>
+            <Text style={[styles.detailLabel, { marginTop: 6 }]}>
+              Return to Secure Sharing Hub to view active tokens or generate a
+              new QR code.
             </Text>
-            <Text style={styles.qrHelper}>{errorMsg}</Text>
-            <TouchableOpacity style={styles.shareButton} onPress={createQrToken}>
-              <Text style={styles.shareButtonText}>Retry</Text>
+            <TouchableOpacity
+              style={[styles.primaryButton, { marginTop: 14 }]}
+              onPress={() => onDonePress?.()}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.primaryButtonText}>Go to Sharing Hub</Text>
             </TouchableOpacity>
           </View>
         ) : (
-        <View style={styles.qrHeroCard}>
-          <View
-            style={[
-              styles.createdBadge,
-              isRevoked ? styles.revokedBadge : null,
-            ]}
-          >
-            <Ionicons
-              name={isRevoked ? 'close-circle' : 'checkmark-circle'}
-              size={13}
-              color={isRevoked ? '#dc2626' : '#15803d'}
-            />
-            <Text
-              style={[
-                styles.createdBadgeText,
-                isRevoked ? styles.revokedBadgeText : null,
-              ]}
-            >
-              {isRevoked ? 'Revoked' : 'Share token active'}
-            </Text>
-          </View>
+          <>
+            {webUrlConfigError ? (
+              <InlineNotice tone="warning" message={webUrlConfigError} />
+            ) : null}
 
-          <Text style={styles.heroPurpose}>{purpose}</Text>
-          <Text style={styles.heroVehicle}>{vehicle}</Text>
+            {errorMsg ? (
+              <InlineNotice
+                tone="error"
+                message={errorMsg}
+                onDismiss={() => setErrorMsg(null)}
+              />
+            ) : null}
 
-          <View
-            style={[
-              styles.qrFrame,
-              isRevoked ? styles.qrFrameRevoked : null,
-              { padding: 16, alignItems: 'center', justifyContent: 'center', gap: 10 },
-            ]}
-          >
-            {isRevoked ? (
-              <>
-                <Ionicons name="close-circle-outline" size={44} color="#dc2626" />
-                <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#b91c1c', textAlign: 'center' }}>
-                  QR access has been revoked
-                </Text>
-              </>
-            ) : shareUrl ? (
-              <>
-                <QRCode
-                  value={shareUrl}
-                  size={188}
-                  color="#0f172a"
-                  backgroundColor="#ffffff"
-                />
-                <Text style={{ fontSize: 11.5, color: '#475569', textAlign: 'center' }}>
-                  Scan to open the protected read-only vehicle passport
-                </Text>
-              </>
-            ) : (
-              <>
-                <Ionicons name="shield-checkmark-outline" size={40} color="#0056A2" />
-                <Text style={{ fontSize: 12, fontWeight: '700', color: '#0f172a', textAlign: 'center' }}>
-                  Existing share link active
-                </Text>
-                <Text style={{ fontSize: 11, color: '#64748b', textAlign: 'center' }}>
-                  For security, raw share tokens are only shown once at creation. Create a new QR to display a fresh scannable code.
-                </Text>
-              </>
-            )}
-          </View>
+            {statusNotice ? (
+              <InlineNotice
+                tone="success"
+                message={statusNotice}
+                onDismiss={() => setStatusNotice(null)}
+              />
+            ) : null}
 
-          <View style={styles.codePill}>
-            <Ionicons name="link-outline" size={14} color="#0056A2" />
-            <Text style={styles.codePillText} numberOfLines={1}>
-              {rawToken ? `${rawToken.slice(0, 16)}…` : shareLink?._id || 'Active'}
-            </Text>
-          </View>
-
-          <Text style={styles.qrPreviewDisclaimer}>
-            Real backend share link created. Scannable QR graphic will be enabled in Phase F.
-          </Text>
-        </View>
-        )}
-
-        {/* 4. ACCESS DETAILS CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="document-text-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Access details</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.detailsList}>
-            {accessDetailRows.map((row) => (
-              <View key={row.label} style={styles.detailRow}>
-                <Text style={styles.detailLabel}>{row.label}</Text>
-                <Text style={styles.detailValue}>{row.value}</Text>
-              </View>
-            ))}
-          </View>
-        </View>
-
-        {/* 5. ACCESS STATUS CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderSpread}>
-            <View style={styles.cardHeaderRow}>
-              <View style={styles.cardIconBox}>
-                <Ionicons
-                  name="shield-checkmark-outline"
-                  size={17}
-                  color="#0056A2"
-                />
-              </View>
-              <Text style={styles.cardTitle}>Access status</Text>
-            </View>
-
-            <View style={styles.protectedBadge}>
-              <Ionicons name="shield-checkmark" size={12} color="#15803d" />
-              <Text style={styles.protectedBadgeText}>Protected</Text>
-            </View>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.detailsList}>
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLabel}>Status:</Text>
-              <Text
+            {/* QR HERO CARD */}
+            <View style={styles.qrHeroCard}>
+              <View
                 style={[
-                  styles.detailValue,
-                  isRevoked ? styles.statusRevoked : styles.statusActive,
+                  styles.createdBadge,
+                  !isActive ? styles.revokedBadge : null,
                 ]}
               >
-                {shareLink ? shareLink.status.toUpperCase() : 'PENDING'}
-              </Text>
+                <Ionicons
+                  name={isActive ? 'checkmark-circle' : 'close-circle'}
+                  size={13}
+                  color={isActive ? '#15803d' : '#dc2626'}
+                />
+                <Text
+                  style={[
+                    styles.createdBadgeText,
+                    !isActive ? styles.revokedBadgeText : null,
+                  ]}
+                >
+                  {isRevoked
+                    ? 'Revoked'
+                    : isExpired
+                    ? 'Expired'
+                    : `Active · ${accessId}`}
+                </Text>
+              </View>
+
+              <Text style={styles.heroPurpose}>{purpose}</Text>
+              <Text style={styles.heroVehicle}>{vehicle}</Text>
+
+              <View
+                style={[
+                  styles.qrFrame,
+                  !isActive ? styles.qrFrameRevoked : null,
+                ]}
+              >
+                {!isActive ? (
+                  <>
+                    <Ionicons
+                      name="close-circle-outline"
+                      size={44}
+                      color="#dc2626"
+                    />
+                    <Text style={styles.qrRevokedText}>
+                      {isRevoked
+                        ? 'QR access has been revoked on the server'
+                        : 'QR access has expired'}
+                    </Text>
+                  </>
+                ) : shareUrl ? (
+                  <>
+                    <QRCode
+                      value={shareUrl}
+                      size={188}
+                      color="#0f172a"
+                      backgroundColor="#ffffff"
+                      getRef={(c: QrSvgHandle | null) => {
+                        qrSvgRef.current = c;
+                      }}
+                    />
+                    <Text style={styles.qrCaption}>
+                      Scan to open the protected AutoCare 360 web passport
+                    </Text>
+                  </>
+                ) : webUrlConfigError ? (
+                  <>
+                    <Ionicons
+                      name="warning-outline"
+                      size={40}
+                      color="#b45309"
+                    />
+                    <Text style={styles.qrFallbackTitle}>
+                      Web viewer URL not configured
+                    </Text>
+                    <Text style={styles.qrFallbackText}>
+                      Configure EXPO_PUBLIC_WEB_BASE_URL to render scannable
+                      external web QR codes.
+                    </Text>
+                  </>
+                ) : (
+                  <>
+                    <Ionicons
+                      name="shield-checkmark-outline"
+                      size={40}
+                      color="#0056A2"
+                    />
+                    <Text style={styles.qrFallbackTitle}>
+                      Existing share token active
+                    </Text>
+                    <Text style={styles.qrFallbackText}>
+                      For security, raw tokens are returned once at creation.
+                      Generate a new QR to display a fresh scannable image.
+                    </Text>
+                  </>
+                )}
+              </View>
+
+              <View style={styles.codePill}>
+                <Ionicons name="shield-checkmark" size={14} color="#0056A2" />
+                <Text style={styles.codePillText} numberOfLines={1}>
+                  {accessId} · Server-verified token
+                </Text>
+              </View>
             </View>
 
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLabel}>Views used:</Text>
-              <Text style={styles.detailValue}>
-                {shareLink?.viewCount ?? 0} / {maxScans}
-              </Text>
+            {/* ACCESS DETAILS */}
+            <View style={styles.card}>
+              <View style={styles.cardHeaderRow}>
+                <View style={styles.cardIconBox}>
+                  <Ionicons
+                    name="document-text-outline"
+                    size={17}
+                    color="#0056A2"
+                  />
+                </View>
+                <Text style={styles.cardTitle}>Access details</Text>
+              </View>
+
+              <View style={styles.divider} />
+
+              <View style={styles.detailsList}>
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>Purpose</Text>
+                  <Text style={styles.detailValue}>{purpose}</Text>
+                </View>
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>Vehicle</Text>
+                  <Text style={styles.detailValue}>{vehicle}</Text>
+                </View>
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>Permission</Text>
+                  <Text style={styles.detailValue}>
+                    {formatPermissionLevelLabel(shareLink.permissionLevel)}
+                  </Text>
+                </View>
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>Visible scope</Text>
+                  <Text style={styles.detailValue}>
+                    {formatAllowedSectionsSummary(
+                      shareLink.permissionLevel,
+                      shareLink.allowedSections
+                    )}
+                  </Text>
+                </View>
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>Expires on</Text>
+                  <Text style={styles.detailValue}>
+                    {formatShortDate(shareLink.expiresAt)}
+                  </Text>
+                </View>
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>Views used</Text>
+                  <Text style={styles.detailValue}>
+                    {shareLink.viewCount} / {maxScans}
+                  </Text>
+                </View>
+              </View>
             </View>
 
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLabel}>Permission:</Text>
-              <Text style={styles.detailValue}>
-                {shareLink?.permissionLevel || 'selected'}
-              </Text>
+            {/* ACTIONS */}
+            <View style={styles.actionsSection}>
+              {shareUrl && isActive ? (
+                <TouchableOpacity
+                  style={styles.primaryButton}
+                  onPress={handleShareQrLink}
+                  activeOpacity={0.85}
+                >
+                  <Ionicons name="share-outline" size={17} color="#ffffff" />
+                  <Text style={styles.primaryButtonText}>
+                    Share web viewer link
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+
+              <View style={styles.secondaryRow}>
+                {shareUrl && isActive ? (
+                  <TouchableOpacity
+                    style={[
+                      styles.saveQrButton,
+                      exportingQr ? styles.disabledButton : null,
+                    ]}
+                    onPress={handleExportQrImage}
+                    disabled={exportingQr}
+                    activeOpacity={0.8}
+                  >
+                    {exportingQr ? (
+                      <ActivityIndicator size="small" color="#0056A2" />
+                    ) : (
+                      <Ionicons
+                        name="download-outline"
+                        size={16}
+                        color="#0056A2"
+                      />
+                    )}
+                    <Text style={styles.saveQrButtonText}>
+                      {exportingQr ? 'Exporting...' : 'Export QR PNG'}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+
+                <TouchableOpacity
+                  style={styles.doneButton}
+                  onPress={() => onDonePress?.()}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.doneButtonText}>Done</Text>
+                </TouchableOpacity>
+              </View>
+
+              {isActive ? (
+                <TouchableOpacity
+                  style={[
+                    styles.revokeButton,
+                    revoking ? styles.disabledButton : null,
+                  ]}
+                  onPress={handleRevokeQr}
+                  disabled={revoking}
+                  activeOpacity={0.8}
+                >
+                  {revoking ? (
+                    <ActivityIndicator size="small" color="#dc2626" />
+                  ) : (
+                    <Ionicons name="ban-outline" size={16} color="#dc2626" />
+                  )}
+                  <Text style={styles.revokeButtonText}>
+                    {revoking ? 'Revoking...' : 'Revoke share token'}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
-          </View>
-        </View>
-
-        {/* 6. ACTION BUTTONS */}
-        <View style={styles.actionsSection}>
-          {rawToken ? (
-            <TouchableOpacity
-              style={styles.shareButton}
-              onPress={handleShareQr}
-              activeOpacity={0.85}
-            >
-              <Ionicons name="share-outline" size={17} color="#ffffff" />
-              <Text style={styles.shareButtonText}>Share access link</Text>
-            </TouchableOpacity>
-          ) : null}
-
-          <View style={styles.secondaryRow}>
-            <TouchableOpacity
-              style={styles.saveQrButton}
-              onPress={handleSaveQr}
-              activeOpacity={0.8}
-            >
-              <Ionicons name="download-outline" size={16} color="#0056A2" />
-              <Text style={styles.saveQrButtonText}>Save QR</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.doneButton}
-              onPress={() => onDonePress?.()}
-              activeOpacity={0.8}
-            >
-              <Text style={styles.doneButtonText}>Done</Text>
-            </TouchableOpacity>
-          </View>
-
-          {saveNotice ? (
-            <View style={styles.infoNoticeBox}>
-              <Ionicons
-                name="information-circle-outline"
-                size={15}
-                color="#0056A2"
-              />
-              <Text style={styles.infoNoticeText}>
-                QR image export requires native QR rendering (Phase F). Share the live link above instead.
-              </Text>
-            </View>
-          ) : null}
-
-          {shareLink && !isRevoked ? (
-            <TouchableOpacity
-              style={styles.revokeButton}
-              onPress={handleRevokeQr}
-              disabled={revoking}
-              activeOpacity={0.8}
-            >
-              <Ionicons name="ban-outline" size={16} color="#dc2626" />
-              <Text style={styles.revokeButtonText}>
-                {revoking ? 'Revoking...' : 'Revoke share token'}
-              </Text>
-            </TouchableOpacity>
-          ) : null}
-
-          {errorMsg && shareLink ? (
-            <View style={styles.revokedNoticeBox}>
-              <Ionicons name="alert-circle" size={15} color="#b91c1c" />
-              <Text style={styles.revokedNoticeText}>{errorMsg}</Text>
-            </View>
-          ) : null}
-
-          {isRevoked ? (
-            <View style={styles.revokedNoticeBox}>
-              <Ionicons name="alert-circle" size={15} color="#b91c1c" />
-              <Text style={styles.revokedNoticeText}>
-                Share token revoked on the server.
-              </Text>
-            </View>
-          ) : null}
-        </View>
+          </>
+        )}
       </ScrollView>
 
-      {/* 7. OWNER SHARING / HEALTH SUBMODULE BOTTOM NAV (SHARING ACTIVE) */}
+      {/* BOTTOM NAV */}
       <View style={styles.bottomTabBar}>
         <TouchableOpacity
           style={styles.tabItem}
@@ -558,29 +607,17 @@ const styles = StyleSheet.create({
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
   },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
     borderColor: '#e2e8f0',
     alignItems: 'center',
     justifyContent: 'center',
-    position: 'relative',
-  },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
   },
   scrollView: {
     flex: 1,
@@ -590,6 +627,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 14,
     paddingBottom: 24,
+    gap: 14,
   },
   backButton: {
     flexDirection: 'row',
@@ -598,7 +636,6 @@ const styles = StyleSheet.create({
     gap: 2,
     paddingVertical: 4,
     paddingRight: 8,
-    marginBottom: 10,
   },
   backButtonText: {
     fontSize: 13.5,
@@ -606,14 +643,13 @@ const styles = StyleSheet.create({
     color: '#0056A2',
   },
   pageIntro: {
-    marginBottom: 16,
+    gap: 4,
   },
   eyebrow: {
     fontSize: 10.5,
     fontWeight: '700',
     letterSpacing: 0.9,
     color: '#0056A2',
-    marginBottom: 4,
   },
   pageTitle: {
     fontSize: 24,
@@ -621,38 +657,31 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#0f172a',
     letterSpacing: -0.3,
-    marginBottom: 5,
   },
   pageSubtitle: {
-    fontSize: 13,
-    lineHeight: 19,
+    fontSize: 13.5,
     color: '#475569',
+    lineHeight: 19,
   },
   qrHeroCard: {
     backgroundColor: '#ffffff',
-    borderRadius: 18,
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: '#bfdbfe',
+    borderColor: '#e2e8f0',
     padding: 18,
     alignItems: 'center',
-    marginBottom: 14,
-    shadowColor: '#003566',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.08,
-    shadowRadius: 10,
-    elevation: 2,
+    gap: 10,
   },
   createdBadge: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 5,
     backgroundColor: '#f0fdf4',
     borderWidth: 1,
     borderColor: '#bbf7d0',
+    borderRadius: 999,
     paddingHorizontal: 10,
     paddingVertical: 4,
-    borderRadius: 999,
-    gap: 5,
-    marginBottom: 10,
   },
   revokedBadge: {
     backgroundColor: '#fef2f2',
@@ -667,102 +696,82 @@ const styles = StyleSheet.create({
     color: '#dc2626',
   },
   heroPurpose: {
-    fontSize: 18,
+    fontSize: 16.5,
     fontWeight: '800',
     color: '#0f172a',
     textAlign: 'center',
-    marginBottom: 3,
   },
   heroVehicle: {
     fontSize: 13,
-    fontWeight: '600',
-    color: '#475569',
+    fontWeight: '700',
+    color: '#0056A2',
     textAlign: 'center',
-    marginBottom: 16,
   },
   qrFrame: {
-    padding: 14,
-    backgroundColor: '#ffffff',
-    borderWidth: 2,
-    borderColor: '#0056A2',
-    borderRadius: 16,
-    marginBottom: 14,
+    width: '100%',
+    minHeight: 220,
+    backgroundColor: '#f8fafc',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    padding: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
   },
   qrFrameRevoked: {
-    borderColor: '#fca5a5',
-    opacity: 0.55,
+    backgroundColor: '#fef2f2',
+    borderColor: '#fecaca',
   },
-  qrGrid: {
-    width: 156,
-    height: 156,
+  qrCaption: {
+    fontSize: 12,
+    color: '#475569',
+    textAlign: 'center',
+    fontWeight: '500',
   },
-  qrRow: {
-    flexDirection: 'row',
-    flex: 1,
+  qrRevokedText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#b91c1c',
+    textAlign: 'center',
   },
-  qrCell: {
-    flex: 1,
+  qrFallbackTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: '#0f172a',
+    textAlign: 'center',
   },
-  qrCellDark: {
-    backgroundColor: '#0f172a',
-  },
-  qrCellLight: {
-    backgroundColor: '#ffffff',
+  qrFallbackText: {
+    fontSize: 12,
+    color: '#64748b',
+    textAlign: 'center',
+    lineHeight: 17.5,
   },
   codePill: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#ebf5ff',
-    borderWidth: 1,
-    borderColor: '#bfdbfe',
+    gap: 6,
+    backgroundColor: '#eff6ff',
+    borderRadius: 999,
     paddingHorizontal: 12,
     paddingVertical: 5,
-    borderRadius: 999,
-    gap: 6,
-    marginBottom: 8,
   },
   codePillText: {
-    fontSize: 13,
-    fontWeight: '800',
+    fontSize: 12,
+    fontWeight: '700',
     color: '#0056A2',
-    letterSpacing: 0.6,
-  },
-  qrHelper: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: '#334155',
-    textAlign: 'center',
-    marginBottom: 4,
-  },
-  qrPreviewDisclaimer: {
-    fontSize: 11,
-    color: '#64748b',
-    textAlign: 'center',
   },
   card: {
     backgroundColor: '#ffffff',
     borderRadius: 16,
     borderWidth: 1,
     borderColor: '#e2e8f0',
-    padding: 16,
-    marginBottom: 14,
-    shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.03,
-    shadowRadius: 6,
-    elevation: 1,
+    padding: 15,
   },
   cardHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 9,
-    flexShrink: 1,
-  },
-  cardHeaderSpread: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
   },
   cardIconBox: {
     width: 30,
@@ -773,47 +782,27 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   cardTitle: {
-    fontSize: 15.5,
+    fontSize: 15,
     fontWeight: '800',
     color: '#0f172a',
-    flexShrink: 1,
-  },
-  protectedBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#f0fdf4',
-    borderWidth: 1,
-    borderColor: '#bbf7d0',
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-    borderRadius: 999,
-    gap: 4,
-    flexShrink: 0,
-  },
-  protectedBadgeText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#15803d',
   },
   divider: {
     height: 1,
     backgroundColor: '#f1f5f9',
-    marginVertical: 13,
+    marginVertical: 12,
   },
   detailsList: {
-    gap: 10,
+    gap: 9,
   },
   detailRow: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
     justifyContent: 'space-between',
     gap: 12,
   },
   detailLabel: {
     fontSize: 12.5,
-    fontWeight: '600',
     color: '#64748b',
-    flexShrink: 0,
+    fontWeight: '500',
   },
   detailValue: {
     fontSize: 13,
@@ -822,33 +811,21 @@ const styles = StyleSheet.create({
     textAlign: 'right',
     flex: 1,
   },
-  statusActive: {
-    color: '#15803d',
-  },
-  statusRevoked: {
-    color: '#dc2626',
-  },
   actionsSection: {
     gap: 10,
-    marginTop: 2,
-    marginBottom: 4,
   },
-  shareButton: {
-    height: 48,
+  primaryButton: {
     backgroundColor: '#0056A2',
     borderRadius: 12,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 7,
-    shadowColor: '#0056A2',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.18,
-    shadowRadius: 8,
-    elevation: 3,
+    gap: 8,
   },
-  shareButtonText: {
-    fontSize: 14,
+  primaryButtonText: {
+    fontSize: 14.5,
     fontWeight: '700',
     color: '#ffffff',
   },
@@ -858,15 +835,16 @@ const styles = StyleSheet.create({
   },
   saveQrButton: {
     flex: 1,
-    height: 46,
     backgroundColor: '#ffffff',
-    borderWidth: 1.2,
-    borderColor: '#0056A2',
     borderRadius: 12,
+    paddingVertical: 13,
+    paddingHorizontal: 14,
+    borderWidth: 1,
+    borderColor: '#0056A2',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 7,
   },
   saveQrButtonText: {
     fontSize: 13.5,
@@ -875,71 +853,42 @@ const styles = StyleSheet.create({
   },
   doneButton: {
     flex: 1,
-    height: 46,
-    backgroundColor: '#ebf5ff',
-    borderWidth: 1,
-    borderColor: '#bfdbfe',
+    backgroundColor: '#ffffff',
     borderRadius: 12,
+    paddingVertical: 13,
+    paddingHorizontal: 14,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
     alignItems: 'center',
     justifyContent: 'center',
   },
   doneButtonText: {
     fontSize: 13.5,
     fontWeight: '700',
-    color: '#0056A2',
-  },
-  infoNoticeBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#ebf5ff',
-    borderWidth: 1,
-    borderColor: '#bfdbfe',
-    borderRadius: 10,
-    paddingVertical: 9,
-    paddingHorizontal: 12,
-    gap: 7,
-  },
-  infoNoticeText: {
-    flex: 1,
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#004684',
+    color: '#334155',
   },
   revokeButton: {
-    height: 44,
     backgroundColor: '#fef2f2',
+    borderRadius: 12,
+    paddingVertical: 13,
+    paddingHorizontal: 16,
     borderWidth: 1,
     borderColor: '#fecaca',
-    borderRadius: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 7,
   },
   revokeButtonText: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '700',
     color: '#dc2626',
   },
-  revokedNoticeBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#fef2f2',
-    borderWidth: 1,
-    borderColor: '#fecaca',
-    borderRadius: 10,
-    paddingVertical: 9,
-    paddingHorizontal: 12,
-    gap: 7,
-  },
-  revokedNoticeText: {
-    flex: 1,
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#b91c1c',
+  disabledButton: {
+    opacity: 0.6,
   },
   bottomTabBar: {
-    height: 56,
+    height: 60,
     backgroundColor: '#ffffff',
     borderTopWidth: 1,
     borderTopColor: '#e2e8f0',
@@ -951,8 +900,7 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 6,
-    gap: 2,
+    gap: 3,
   },
   tabLabel: {
     fontSize: 11,

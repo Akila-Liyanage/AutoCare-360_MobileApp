@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -63,56 +63,103 @@ export const OwnerQrImportScreen: React.FC<OwnerQrImportScreenProps> = ({
 
   // Ref-based lock prevents duplicate camera events from firing concurrently
   const scanLockRef = useRef<boolean>(false);
+  const unlockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [scanPaused, setScanPaused] = useState<boolean>(false);
 
-  const fetchPreviewForRawQr = useCallback(async (rawData: string) => {
-    const parsed = parseServiceImportQrPayload(rawData);
-    if (!parsed.valid) {
-      setErrorMsg(parsed.reason);
-      setStage('scan');
-      return;
-    }
-
-    setErrorMsg(null);
-    setActiveToken(parsed.token);
-    setStage('loadingPreview');
-
-    try {
-      const data = await serviceImportService.previewServiceImport(parsed.token);
-      setPreview(data);
-      setStage('preview');
-    } catch (err) {
-      let friendly = 'Unable to load service bill preview. Please rescan and try again.';
-      if (err instanceof ApiError) {
-        if (err.status === 410) {
-          friendly = 'This service bill QR has expired. Ask the garage to generate a fresh QR.';
-        } else if (err.status === 409) {
-          friendly = 'This service bill QR has already been imported.';
-        } else if (err.status === 403) {
-          friendly =
-            err.message ||
-            'Access denied. This service bill belongs to a vehicle you do not own.';
-        } else {
-          friendly = err.message;
-        }
-      }
-      setErrorMsg(friendly);
-      setActiveToken(null);
-      setPreview(null);
-      setStage('scan');
+  const clearUnlockTimer = useCallback(() => {
+    if (unlockTimerRef.current) {
+      clearTimeout(unlockTimerRef.current);
+      unlockTimerRef.current = null;
     }
   }, []);
+
+  const scheduleScanUnlock = useCallback(
+    (delayMs = 1400) => {
+      clearUnlockTimer();
+      unlockTimerRef.current = setTimeout(() => {
+        scanLockRef.current = false;
+        setScanPaused(false);
+        unlockTimerRef.current = null;
+      }, delayMs);
+    },
+    [clearUnlockTimer]
+  );
+
+  useEffect(() => {
+    return () => clearUnlockTimer();
+  }, [clearUnlockTimer]);
+
+  const mapImportError = (err: unknown, fallback: string): string => {
+    if (err instanceof ApiError) {
+      if (err.status === 400 || err.status === 404) {
+        return 'Invalid AutoCare 360 service import QR code.';
+      }
+      if (err.status === 409) {
+        return 'This service record has already been imported.';
+      }
+      if (err.status === 410) {
+        return 'This service import link has expired or been revoked.';
+      }
+      if (err.status === 403) {
+        if (/garage.*(not|active|verified)/i.test(err.message || '')) {
+          return 'The issuing garage is not currently verified and active.';
+        }
+        return 'This service record is not available for this account.';
+      }
+      return err.message || fallback;
+    }
+    return fallback;
+  };
+
+  const fetchPreviewForRawQr = useCallback(
+    async (rawData: string) => {
+      const parsed = parseServiceImportQrPayload(rawData);
+      if (!parsed.valid) {
+        setErrorMsg(parsed.reason);
+        setStage('scan');
+        scheduleScanUnlock(1200);
+        return;
+      }
+
+      clearUnlockTimer();
+      setErrorMsg(null);
+      setActiveToken(parsed.token);
+      setStage('loadingPreview');
+
+      try {
+        const data = await serviceImportService.previewServiceImport(parsed.token);
+        setPreview(data);
+        setStage('preview');
+      } catch (err) {
+        setErrorMsg(
+          mapImportError(
+            err,
+            'Unable to load service bill preview. Please rescan and try again.'
+          )
+        );
+        setActiveToken(null);
+        setPreview(null);
+        setStage('scan');
+        scheduleScanUnlock(1200);
+      }
+    },
+    [clearUnlockTimer, scheduleScanUnlock]
+  );
 
   const handleBarcodeScanned = useCallback(
     ({ data }: { data: string }) => {
       if (scanLockRef.current || stage !== 'scan') return;
       scanLockRef.current = true;
+      setScanPaused(true);
       fetchPreviewForRawQr(data);
     },
     [fetchPreviewForRawQr, stage]
   );
 
   const handleRescan = () => {
+    clearUnlockTimer();
     scanLockRef.current = false;
+    setScanPaused(false);
     setErrorMsg(null);
     setActiveToken(null);
     setPreview(null);
@@ -123,10 +170,12 @@ export const OwnerQrImportScreen: React.FC<OwnerQrImportScreenProps> = ({
   const handleManualSubmit = () => {
     const trimmed = manualInput.trim();
     if (!trimmed) {
-      setErrorMsg('Paste an AutoCare 360 service import link or token first.');
+      setErrorMsg('Invalid AutoCare 360 service import QR code.');
       return;
     }
+    clearUnlockTimer();
     scanLockRef.current = true;
+    setScanPaused(true);
     fetchPreviewForRawQr(trimmed);
   };
 
@@ -141,17 +190,12 @@ export const OwnerQrImportScreen: React.FC<OwnerQrImportScreenProps> = ({
       setStage('success');
       onImportSuccess?.(result);
     } catch (err) {
-      let friendly = 'Unable to confirm service import right now. Please try again.';
-      if (err instanceof ApiError) {
-        if (err.status === 409) {
-          friendly = 'This service bill QR has already been imported.';
-        } else if (err.status === 410) {
-          friendly = 'This service bill QR expired before confirmation. Request a new QR from the garage.';
-        } else {
-          friendly = err.message;
-        }
-      }
-      setErrorMsg(friendly);
+      setErrorMsg(
+        mapImportError(
+          err,
+          'Unable to confirm service import right now. Please try again.'
+        )
+      );
     } finally {
       setConfirming(false);
     }
@@ -208,7 +252,7 @@ export const OwnerQrImportScreen: React.FC<OwnerQrImportScreenProps> = ({
           style={styles.cameraView}
           facing="back"
           barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-          onBarcodeScanned={scanLockRef.current ? undefined : handleBarcodeScanned}
+          onBarcodeScanned={scanPaused ? undefined : handleBarcodeScanned}
         />
         <View style={styles.scannerOverlay} pointerEvents="none">
           <View style={styles.scannerFrame} />
@@ -251,7 +295,7 @@ export const OwnerQrImportScreen: React.FC<OwnerQrImportScreenProps> = ({
 
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <ScrollView
           style={styles.scrollView}
@@ -411,10 +455,82 @@ export const OwnerQrImportScreen: React.FC<OwnerQrImportScreenProps> = ({
               ) : null}
             </View>
 
+            {/* Full Backend Cost Breakdown */}
+            <View style={styles.costBreakdownCard}>
+              <Text style={styles.workLabel}>Cost Breakdown</Text>
+              {typeof preview.invoice.labourCost === 'number' ? (
+                <View style={styles.row}>
+                  <Text style={styles.rowLabel}>Labour</Text>
+                  <Text style={styles.rowValue}>
+                    {formatLkr(preview.invoice.labourCost)}
+                  </Text>
+                </View>
+              ) : null}
+              {typeof preview.invoice.partsCost === 'number' ? (
+                <View style={styles.row}>
+                  <Text style={styles.rowLabel}>Parts</Text>
+                  <Text style={styles.rowValue}>
+                    {formatLkr(preview.invoice.partsCost)}
+                  </Text>
+                </View>
+              ) : null}
+              {typeof preview.invoice.taxAmount === 'number' &&
+              preview.invoice.taxAmount > 0 ? (
+                <View style={styles.row}>
+                  <Text style={styles.rowLabel}>Tax</Text>
+                  <Text style={styles.rowValue}>
+                    {formatLkr(preview.invoice.taxAmount)}
+                  </Text>
+                </View>
+              ) : null}
+              {typeof preview.invoice.discountAmount === 'number' &&
+              preview.invoice.discountAmount > 0 ? (
+                <View style={styles.row}>
+                  <Text style={styles.rowLabel}>Discount</Text>
+                  <Text style={[styles.rowValue, { color: '#15803d' }]}>
+                    - {formatLkr(preview.invoice.discountAmount)}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+
             <View style={styles.totalRow}>
               <Text style={styles.totalLabel}>Total Billed</Text>
               <Text style={styles.totalValue}>
                 {formatLkr(preview.invoice.totalAmount)}
+              </Text>
+            </View>
+
+            <View
+              style={[
+                styles.recordLinkBanner,
+                preview.invoice.existingServiceRecord
+                  ? styles.recordLinkBannerExisting
+                  : styles.recordLinkBannerNew,
+              ]}
+            >
+              <Ionicons
+                name={
+                  preview.invoice.existingServiceRecord
+                    ? 'link-outline'
+                    : 'add-circle-outline'
+                }
+                size={16}
+                color={preview.invoice.existingServiceRecord ? '#0056A2' : '#15803d'}
+              />
+              <Text
+                style={[
+                  styles.recordLinkBannerText,
+                  {
+                    color: preview.invoice.existingServiceRecord
+                      ? '#004684'
+                      : '#166534',
+                  },
+                ]}
+              >
+                {preview.invoice.existingServiceRecord
+                  ? 'Existing verified service record will be linked to this invoice.'
+                  : 'A new verified service record will be created.'}
               </Text>
             </View>
 
@@ -718,6 +834,39 @@ const styles = StyleSheet.create({
   workLabel: { fontSize: 11.5, fontWeight: '700', color: '#475569' },
   workText: { fontSize: 13, color: '#0f172a', lineHeight: 19 },
   partsText: { fontSize: 12, color: '#0056A2', fontWeight: '600', marginTop: 2 },
+  costBreakdownCard: {
+    marginTop: 10,
+    backgroundColor: '#f8fafc',
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    padding: 11,
+    gap: 2,
+  },
+  recordLinkBanner: {
+    marginTop: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  recordLinkBannerExisting: {
+    backgroundColor: '#ebf5ff',
+    borderColor: '#bfdbfe',
+  },
+  recordLinkBannerNew: {
+    backgroundColor: '#f0fdf4',
+    borderColor: '#bbf7d0',
+  },
+  recordLinkBannerText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 17,
+  },
   totalRow: {
     marginTop: 12,
     backgroundColor: '#eff6ff',

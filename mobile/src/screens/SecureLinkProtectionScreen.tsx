@@ -1,15 +1,31 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
+  ActivityIndicator,
+  Image,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
   StyleSheet,
   Text,
-  View,
   TextInput,
   TouchableOpacity,
-  ScrollView,
-  Image,
+  View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { SecureLinkStep1Data } from './SecureLinkRecipientScreen';
+import { VehicleItem } from './VehiclesScreen';
+import { sharingService } from '../services/sharing.service';
+import { ShareLinkCreateResult } from '../types/domain.types';
+import {
+  buildCreateShareLinkPayload,
+  createSingleFlightShareSubmitter,
+  parseRecordScopeSelection,
+  SERVER_ENFORCED_SHARE_PROTECTIONS,
+  SHARE_EXPIRY_OPTIONS,
+  UNSUPPORTED_SHARE_CONTROLS,
+} from '../utils/sharing';
+import { InlineNotice, NotificationBellButton } from '../components/ui';
 
 export type SecureLinkStep2Data = {
   expiresIn: string;
@@ -20,11 +36,18 @@ export type SecureLinkStep2Data = {
 };
 
 export interface SecureLinkProtectionScreenProps {
+  step1Data?: SecureLinkStep1Data | null;
+  selectedVehicle?: VehicleItem | null;
+  vehicles?: VehicleItem[];
+  unreadNotificationsCount?: number;
   initialDraft?: SecureLinkStep2Data | null;
   onBackPress?: (currentDraft: SecureLinkStep2Data) => void;
   onNotificationsPress?: () => void;
   onMenuPress?: () => void;
-  onContinuePress?: (data: SecureLinkStep2Data) => void;
+  onContinuePress?: (
+    data: SecureLinkStep2Data,
+    created: ShareLinkCreateResult
+  ) => void;
   onSaveDraftPress?: (draft: SecureLinkStep2Data) => void;
   onHomePress?: () => void;
   onVehiclesPress?: () => void;
@@ -34,8 +57,6 @@ export interface SecureLinkProtectionScreenProps {
 
 type ValidationErrors = Partial<Record<'expiresIn' | 'maxViews', string>>;
 
-const EXPIRY_OPTIONS: string[] = ['24 hours', '48 hours', '72 hours', '7 days'];
-
 function isPositiveInteger(raw: string): boolean {
   const trimmed = raw.trim();
   return /^[1-9]\d*$/.test(trimmed);
@@ -44,6 +65,10 @@ function isPositiveInteger(raw: string): boolean {
 export const SecureLinkProtectionScreen: React.FC<
   SecureLinkProtectionScreenProps
 > = ({
+  step1Data,
+  selectedVehicle,
+  vehicles = [],
+  unreadNotificationsCount = 0,
   initialDraft,
   onBackPress,
   onNotificationsPress,
@@ -61,19 +86,16 @@ export const SecureLinkProtectionScreen: React.FC<
   const [maxViews, setMaxViews] = useState<string>(
     initialDraft?.maxViews ?? '10'
   );
-  const [requireViewerName, setRequireViewerName] = useState<boolean>(
-    initialDraft?.requireViewerName ?? true
-  );
-  const [requireOtp, setRequireOtp] = useState<boolean>(
-    initialDraft?.requireOtp ?? true
-  );
-  const [allowDownload, setAllowDownload] = useState<boolean>(
-    initialDraft?.allowDownload ?? false
-  );
-
   const [expiryDropdownOpen, setExpiryDropdownOpen] = useState<boolean>(false);
   const [errors, setErrors] = useState<ValidationErrors>({});
   const [draftSaved, setDraftSaved] = useState<boolean>(false);
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [timedOutWarning, setTimedOutWarning] = useState<string | null>(null);
+
+  const submitterRef = useRef(
+    createSingleFlightShareSubmitter<ShareLinkCreateResult>()
+  );
 
   const validMaxViews = isPositiveInteger(maxViews) ? maxViews.trim() : null;
 
@@ -89,10 +111,25 @@ export const SecureLinkProtectionScreen: React.FC<
   const buildPayload = (): SecureLinkStep2Data => ({
     expiresIn: expiresIn.trim(),
     maxViews: maxViews.trim(),
-    requireViewerName,
-    requireOtp,
-    allowDownload,
+    // Unsupported backend toggles are always kept false so UI never claims active enforcement
+    requireViewerName: false,
+    requireOtp: false,
+    allowDownload: false,
   });
+
+  const resolveVehicleId = (): string | undefined => {
+    if (step1Data?.vehicleId) return step1Data.vehicleId;
+    if (selectedVehicle?.id) return selectedVehicle.id;
+    if (step1Data?.vehicle) {
+      const found = vehicles.find(
+        (v) =>
+          step1Data.vehicle.includes(v.registration) ||
+          step1Data.vehicle.includes(v.name)
+      );
+      if (found) return found.id;
+    }
+    return vehicles[0]?.id;
+  };
 
   const validateForm = (): boolean => {
     const nextErrors: ValidationErrors = {};
@@ -110,12 +147,70 @@ export const SecureLinkProtectionScreen: React.FC<
     return Object.keys(nextErrors).length === 0;
   };
 
-  const handleContinue = () => {
+  const handleCreateSecureLink = async () => {
     setExpiryDropdownOpen(false);
-    if (!validateForm()) {
+    if (submitting || submitterRef.current.isInFlight()) return;
+    if (!validateForm()) return;
+
+    const targetVehicleId = resolveVehicleId();
+    if (!targetVehicleId) {
+      setSubmitError(
+        'Please select a registered vehicle in Step 1 before creating a secure link.'
+      );
       return;
     }
-    onContinuePress?.(buildPayload());
+
+    setSubmitting(true);
+    setSubmitError(null);
+    setTimedOutWarning(null);
+
+    const step2Payload = buildPayload();
+    const { permissionLevel, allowedSections } = parseRecordScopeSelection(
+      step1Data?.selectedRecords
+    );
+    const parsedMaxViews = Number(step2Payload.maxViews);
+
+    const requestPayload = buildCreateShareLinkPayload({
+      vehicleId: targetVehicleId,
+      recipientName: step1Data?.recipientName,
+      recipientEmail: step1Data?.recipientEmail,
+      purpose: step1Data?.selectedRecords || 'Vehicle passport verification',
+      permissionLevel,
+      allowedSections,
+      expiresIn: step2Payload.expiresIn,
+      maxViews:
+        Number.isFinite(parsedMaxViews) && parsedMaxViews >= 1
+          ? parsedMaxViews
+          : undefined,
+    });
+
+    const outcome = await submitterRef.current.submit(() =>
+      sharingService.createShareLink(requestPayload)
+    );
+
+    setSubmitting(false);
+
+    if (outcome.status === 'skipped_in_flight') {
+      return;
+    }
+
+    if (outcome.status === 'timeout_ambiguous') {
+      setTimedOutWarning(
+        outcome.errorMessage ||
+          'Request timed out — check Secure Sharing Hub before creating another link.'
+      );
+      return;
+    }
+
+    if (outcome.status === 'error' || !outcome.data) {
+      setSubmitError(
+        outcome.errorMessage ||
+          'Unable to create secure share link right now. Please try again.'
+      );
+      return;
+    }
+
+    onContinuePress?.(step2Payload, outcome.data);
   };
 
   const handleSaveDraft = () => {
@@ -124,19 +219,9 @@ export const SecureLinkProtectionScreen: React.FC<
     onSaveDraftPress?.(buildPayload());
   };
 
-  const handleBack = () => {
-    onBackPress?.({
-      expiresIn,
-      maxViews,
-      requireViewerName,
-      requireOtp,
-      allowDownload,
-    });
-  };
-
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* 1. HEADER */}
+      {/* HEADER */}
       <View style={styles.headerBar}>
         <Image
           source={require('../../assets/autocare-logo.png')}
@@ -147,15 +232,10 @@ export const SecureLinkProtectionScreen: React.FC<
         />
 
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
             onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
-          </TouchableOpacity>
+          />
 
           <TouchableOpacity
             style={styles.headerIconButton}
@@ -168,371 +248,364 @@ export const SecureLinkProtectionScreen: React.FC<
         </View>
       </View>
 
-      {/* SCROLLABLE BODY */}
-      <ScrollView
-        style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
+      <KeyboardAvoidingView
+        style={styles.flexOne}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
-        {/* 2. BACK + PAGE INTRO */}
-        <TouchableOpacity
-          style={styles.backButton}
-          onPress={handleBack}
-          activeOpacity={0.7}
-          accessibilityLabel="Back to Recipient and Records"
+        <ScrollView
+          style={styles.scrollView}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
         >
-          <Ionicons name="chevron-back" size={18} color="#0056A2" />
-          <Text style={styles.backButtonText}>Back</Text>
-        </TouchableOpacity>
-
-        <View style={styles.pageIntro}>
-          <Text style={styles.eyebrow}>BR-5 · SECURE LINK</Text>
-          <Text style={styles.pageTitle}>Protection</Text>
-          <Text style={styles.pageSubtitle}>
-            Control expiry, viewing limits and identity checks.
-          </Text>
-        </View>
-
-        {/* 3. STEP INDICATOR */}
-        <View style={styles.stepSection}>
-          <Text style={styles.stepLabel}>Step 2 of 3 · Protection</Text>
-          <View style={styles.stepProgressRow}>
-            <View style={[styles.stepSegment, styles.stepSegmentActive]} />
-            <View style={[styles.stepSegment, styles.stepSegmentActive]} />
-            <View style={[styles.stepSegment, styles.stepSegmentInactive]} />
-          </View>
-        </View>
-
-        {/* 4. LINK EXPIRY CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="time-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Link expiry</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          <Text style={styles.fieldLabel}>EXPIRES IN</Text>
+          {/* BACK + PAGE INTRO */}
           <TouchableOpacity
-            style={[
-              styles.selectorBox,
-              errors.expiresIn ? styles.inputErrorBorder : null,
-            ]}
-            onPress={() => setExpiryDropdownOpen((prev) => !prev)}
-            activeOpacity={0.8}
-            accessibilityLabel="Select link expiry"
+            style={styles.backButton}
+            onPress={() => onBackPress?.(buildPayload())}
+            activeOpacity={0.7}
+            disabled={submitting}
+            accessibilityLabel="Back to Recipient and Records"
           >
-            <Text style={styles.selectorText}>{expiresIn}</Text>
-            <Ionicons
-              name={expiryDropdownOpen ? 'chevron-up' : 'chevron-down'}
-              size={18}
-              color="#64748b"
-            />
+            <Ionicons name="chevron-back" size={18} color="#0056A2" />
+            <Text style={styles.backButtonText}>Back</Text>
           </TouchableOpacity>
-          {errors.expiresIn ? (
-            <Text style={styles.errorText}>{errors.expiresIn}</Text>
-          ) : null}
 
-          {expiryDropdownOpen ? (
-            <View style={styles.dropdownMenu}>
-              {EXPIRY_OPTIONS.map((option, idx) => {
-                const isSelected = option === expiresIn;
-                return (
-                  <TouchableOpacity
-                    key={option}
-                    style={[
-                      styles.dropdownOption,
-                      idx < EXPIRY_OPTIONS.length - 1
-                        ? styles.dropdownOptionBorder
-                        : null,
-                      isSelected ? styles.dropdownOptionSelected : null,
-                    ]}
-                    onPress={() => {
-                      setExpiresIn(option);
-                      setExpiryDropdownOpen(false);
-                      setDraftSaved(false);
-                      clearFieldError('expiresIn');
-                    }}
-                    activeOpacity={0.75}
-                  >
-                    <Text
-                      style={[
-                        styles.dropdownOptionText,
-                        isSelected ? styles.dropdownOptionTextSelected : null,
-                      ]}
-                    >
-                      {option}
-                    </Text>
-                    {isSelected ? (
-                      <Ionicons name="checkmark" size={17} color="#0056A2" />
-                    ) : null}
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          ) : null}
-        </View>
-
-        {/* 5. VIEWING LIMIT CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="eye-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Viewing limit</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          <Text style={styles.fieldLabel}>MAXIMUM VIEWS</Text>
-          <View
-            style={[
-              styles.inputBox,
-              errors.maxViews ? styles.inputErrorBorder : null,
-            ]}
-          >
-            <Ionicons
-              name="stats-chart-outline"
-              size={16}
-              color="#64748b"
-              style={styles.inputIcon}
-            />
-            <TextInput
-              style={styles.textInput}
-              value={maxViews}
-              onChangeText={(text) => {
-                setMaxViews(text);
-                setDraftSaved(false);
-                if (text.trim() && !isPositiveInteger(text)) {
-                  setErrors((prev) => ({
-                    ...prev,
-                    maxViews: 'Enter a positive whole number (e.g. 10).',
-                  }));
-                } else {
-                  clearFieldError('maxViews');
-                }
-              }}
-              keyboardType="number-pad"
-              placeholder="10"
-              placeholderTextColor="#94a3b8"
-              accessibilityLabel="Maximum views"
-            />
-          </View>
-          {errors.maxViews ? (
-            <Text style={styles.errorText}>{errors.maxViews}</Text>
-          ) : (
-            <Text style={styles.helperText}>
-              Link automatically locks when this limit is reached.
+          <View style={styles.pageIntro}>
+            <Text style={styles.eyebrow}>BR-5 · SECURE LINK</Text>
+            <Text style={styles.pageTitle}>Protection</Text>
+            <Text style={styles.pageSubtitle}>
+              Configure server-enforced expiry and viewing limits before
+              generating your secure link.
             </Text>
-          )}
-        </View>
+          </View>
 
-        {/* 6. VIEWER IDENTITY CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
+          {/* STEP INDICATOR */}
+          <View style={styles.stepSection}>
+            <Text style={styles.stepLabel}>Step 2 of 3 · Protection</Text>
+            <View style={styles.stepProgressRow}>
+              <View style={[styles.stepSegment, styles.stepSegmentActive]} />
+              <View style={[styles.stepSegment, styles.stepSegmentActive]} />
+              <View style={[styles.stepSegment, styles.stepSegmentInactive]} />
+            </View>
+          </View>
+
+          {/* LINK EXPIRY CARD */}
+          <View style={styles.card}>
+            <View style={styles.cardHeaderRow}>
+              <View style={styles.cardIconBox}>
+                <Ionicons name="time-outline" size={17} color="#0056A2" />
+              </View>
+              <Text style={styles.cardTitle}>Link expiry</Text>
+            </View>
+
+            <View style={styles.divider} />
+
+            <Text style={styles.fieldLabel}>EXPIRES IN</Text>
+            <TouchableOpacity
+              style={[
+                styles.selectorBox,
+                errors.expiresIn ? styles.inputErrorBorder : null,
+              ]}
+              onPress={() => setExpiryDropdownOpen((prev) => !prev)}
+              disabled={submitting}
+              activeOpacity={0.8}
+              accessibilityLabel="Select link expiry"
+            >
+              <Text style={styles.selectorText}>{expiresIn}</Text>
               <Ionicons
-                name="shield-checkmark-outline"
-                size={17}
-                color="#0056A2"
+                name={expiryDropdownOpen ? 'chevron-up' : 'chevron-down'}
+                size={18}
+                color="#64748b"
               />
-            </View>
-            <Text style={styles.cardTitle}>Viewer identity</Text>
+            </TouchableOpacity>
+            {errors.expiresIn ? (
+              <Text style={styles.errorText}>{errors.expiresIn}</Text>
+            ) : null}
+
+            {expiryDropdownOpen ? (
+              <View style={styles.dropdownMenu}>
+                {SHARE_EXPIRY_OPTIONS.map((option, idx) => {
+                  const isSelected = option === expiresIn;
+                  return (
+                    <TouchableOpacity
+                      key={option}
+                      style={[
+                        styles.dropdownOption,
+                        idx < SHARE_EXPIRY_OPTIONS.length - 1
+                          ? styles.dropdownOptionBorder
+                          : null,
+                        isSelected ? styles.dropdownOptionSelected : null,
+                      ]}
+                      onPress={() => {
+                        setExpiresIn(option);
+                        setExpiryDropdownOpen(false);
+                        setDraftSaved(false);
+                        clearFieldError('expiresIn');
+                      }}
+                      activeOpacity={0.75}
+                    >
+                      <Text
+                        style={[
+                          styles.dropdownOptionText,
+                          isSelected
+                            ? styles.dropdownOptionTextSelected
+                            : null,
+                        ]}
+                      >
+                        {option}
+                      </Text>
+                      {isSelected ? (
+                        <Ionicons name="checkmark" size={17} color="#0056A2" />
+                      ) : null}
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            ) : null}
           </View>
 
-          <View style={styles.divider} />
-
-          {/* Require viewer name */}
-          <TouchableOpacity
-            style={styles.toggleRow}
-            onPress={() => {
-              setRequireViewerName((prev) => !prev);
-              setDraftSaved(false);
-            }}
-            activeOpacity={0.8}
-            accessibilityRole="switch"
-            accessibilityState={{ checked: requireViewerName }}
-          >
-            <View style={styles.toggleTextCol}>
-              <Text style={styles.toggleTitle}>Require viewer name</Text>
-              <Text style={styles.toggleHelper}>
-                Viewer enters their name before opening the shared records.
-              </Text>
+          {/* VIEWING LIMIT CARD */}
+          <View style={styles.card}>
+            <View style={styles.cardHeaderRow}>
+              <View style={styles.cardIconBox}>
+                <Ionicons name="eye-outline" size={17} color="#0056A2" />
+              </View>
+              <Text style={styles.cardTitle}>Viewing limit</Text>
             </View>
 
+            <View style={styles.divider} />
+
+            <Text style={styles.fieldLabel}>MAXIMUM VIEWS</Text>
             <View
               style={[
-                styles.switchTrack,
-                requireViewerName ? styles.switchTrackOn : styles.switchTrackOff,
+                styles.inputBox,
+                errors.maxViews ? styles.inputErrorBorder : null,
               ]}
             >
-              <View
-                style={[
-                  styles.switchThumb,
-                  requireViewerName ? styles.switchThumbOn : null,
-                ]}
+              <Ionicons
+                name="stats-chart-outline"
+                size={16}
+                color="#64748b"
+                style={styles.inputIcon}
+              />
+              <TextInput
+                style={styles.textInput}
+                value={maxViews}
+                editable={!submitting}
+                onChangeText={(text) => {
+                  setMaxViews(text);
+                  setDraftSaved(false);
+                  if (text.trim() && !isPositiveInteger(text)) {
+                    setErrors((prev) => ({
+                      ...prev,
+                      maxViews: 'Enter a positive whole number (e.g. 10).',
+                    }));
+                  } else {
+                    clearFieldError('maxViews');
+                  }
+                }}
+                keyboardType="number-pad"
+                placeholder="10"
+                placeholderTextColor="#94a3b8"
+                accessibilityLabel="Maximum views"
               />
             </View>
-          </TouchableOpacity>
-
-          <View style={styles.rowDivider} />
-
-          {/* Require OTP verification */}
-          <TouchableOpacity
-            style={styles.toggleRow}
-            onPress={() => {
-              setRequireOtp((prev) => !prev);
-              setDraftSaved(false);
-            }}
-            activeOpacity={0.8}
-            accessibilityRole="switch"
-            accessibilityState={{ checked: requireOtp }}
-          >
-            <View style={styles.toggleTextCol}>
-              <Text style={styles.toggleTitle}>Require OTP verification</Text>
-              <Text style={styles.toggleHelper}>
-                A one-time code will be required before access.
+            {errors.maxViews ? (
+              <Text style={styles.errorText}>{errors.maxViews}</Text>
+            ) : (
+              <Text style={styles.helperText}>
+                Enforced on the server — access is blocked (HTTP 403) once this
+                view count is reached.
               </Text>
-            </View>
-
-            <View
-              style={[
-                styles.switchTrack,
-                requireOtp ? styles.switchTrackOn : styles.switchTrackOff,
-              ]}
-            >
-              <View
-                style={[
-                  styles.switchThumb,
-                  requireOtp ? styles.switchThumbOn : null,
-                ]}
-              />
-            </View>
-          </TouchableOpacity>
-        </View>
-
-        {/* 7. DOCUMENT PROTECTION CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="lock-closed-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Document protection</Text>
+            )}
           </View>
 
-          <View style={styles.divider} />
+          {/* SERVER-ENFORCED PROTECTION CARD */}
+          <View style={styles.card}>
+            <View style={styles.cardHeaderSpread}>
+              <View style={styles.cardHeaderRow}>
+                <View style={styles.cardIconBoxSuccess}>
+                  <Ionicons
+                    name="shield-checkmark-outline"
+                    size={17}
+                    color="#15803d"
+                  />
+                </View>
+                <Text style={styles.cardTitle}>Server-enforced protection</Text>
+              </View>
 
-          <TouchableOpacity
-            style={styles.toggleRow}
-            onPress={() => {
-              setAllowDownload((prev) => !prev);
-              setDraftSaved(false);
-            }}
-            activeOpacity={0.8}
-            accessibilityRole="switch"
-            accessibilityState={{ checked: allowDownload }}
-          >
-            <View style={styles.toggleTextCol}>
-              <Text style={styles.toggleTitle}>Allow downloads</Text>
-              <Text style={styles.toggleHelper}>
-                When disabled, shared files can only be viewed inside the
-                protected viewer.
-              </Text>
+              <View style={styles.protectedBadge}>
+                <Ionicons name="checkmark-circle" size={12} color="#15803d" />
+                <Text style={styles.protectedBadgeText}>Active</Text>
+              </View>
             </View>
 
-            <View
-              style={[
-                styles.switchTrack,
-                allowDownload ? styles.switchTrackOn : styles.switchTrackOff,
-              ]}
-            >
-              <View
-                style={[
-                  styles.switchThumb,
-                  allowDownload ? styles.switchThumbOn : null,
-                ]}
-              />
-            </View>
-          </TouchableOpacity>
-        </View>
+            <View style={styles.divider} />
 
-        {/* 8. PROTECTION SUMMARY CARD */}
-        <View style={styles.summaryCard}>
-          <View style={styles.cardHeaderSpread}>
-            <Text style={styles.cardTitle}>Protection summary</Text>
-            <View style={styles.protectedBadge}>
-              <Ionicons name="shield-checkmark" size={12} color="#15803d" />
-              <Text style={styles.protectedBadgeText}>Protected</Text>
+            {SERVER_ENFORCED_SHARE_PROTECTIONS.map((item, idx) => (
+              <View key={item.id}>
+                <View style={styles.enforcedRow}>
+                  <Ionicons
+                    name="checkmark-circle"
+                    size={16}
+                    color="#15803d"
+                    style={styles.enforcedIcon}
+                  />
+                  <View style={styles.toggleTextCol}>
+                    <Text style={styles.toggleTitle}>{item.label}</Text>
+                    <Text style={styles.toggleHelper}>{item.detail}</Text>
+                  </View>
+                </View>
+                {idx < SERVER_ENFORCED_SHARE_PROTECTIONS.length - 1 ? (
+                  <View style={styles.rowDivider} />
+                ) : null}
+              </View>
+            ))}
+          </View>
+
+          {/* UNAVAILABLE / SERVER-LOCKED CONTROLS CARD (HONEST — NOT FAKE SWITCHES) */}
+          <View style={styles.card}>
+            <View style={styles.cardHeaderSpread}>
+              <View style={styles.cardHeaderRow}>
+                <View style={styles.cardIconBoxMuted}>
+                  <Ionicons
+                    name="information-circle-outline"
+                    size={17}
+                    color="#64748b"
+                  />
+                </View>
+                <Text style={styles.cardTitle}>
+                  Unavailable &amp; locked controls
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.divider} />
+
+            {UNSUPPORTED_SHARE_CONTROLS.map((ctrl, idx) => (
+              <View key={ctrl.id}>
+                <View
+                  style={styles.disabledControlRow}
+                  accessible
+                  accessibilityLabel={`${ctrl.title}: ${ctrl.badge}. ${ctrl.reason}`}
+                  accessibilityState={{ disabled: true }}
+                >
+                  <View style={styles.toggleTextCol}>
+                    <View style={styles.controlHeaderLine}>
+                      <Text style={styles.disabledControlTitle}>
+                        {ctrl.title}
+                      </Text>
+                      <View style={styles.unavailableBadge}>
+                        <Text style={styles.unavailableBadgeText}>
+                          {ctrl.badge}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={styles.toggleHelper}>{ctrl.reason}</Text>
+                  </View>
+                </View>
+                {idx < UNSUPPORTED_SHARE_CONTROLS.length - 1 ? (
+                  <View style={styles.rowDivider} />
+                ) : null}
+              </View>
+            ))}
+          </View>
+
+          {/* PROTECTION SUMMARY CARD */}
+          <View style={styles.summaryCard}>
+            <View style={styles.cardHeaderSpread}>
+              <Text style={styles.cardTitle}>Protection summary</Text>
+              <View style={styles.protectedBadge}>
+                <Ionicons name="shield-checkmark" size={12} color="#15803d" />
+                <Text style={styles.protectedBadgeText}>Server-backed</Text>
+              </View>
+            </View>
+
+            <View style={styles.summaryDivider} />
+
+            <View style={styles.summaryList}>
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryLabel}>Expires:</Text>
+                <Text style={styles.summaryValue}>{expiresIn || '—'}</Text>
+              </View>
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryLabel}>Maximum views:</Text>
+                <Text style={styles.summaryValue}>
+                  {validMaxViews ? `${validMaxViews} maximum` : '—'}
+                </Text>
+              </View>
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryLabel}>Access mode:</Text>
+                <Text style={styles.summaryValue}>Read-only web viewer</Text>
+              </View>
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryLabel}>Revocation:</Text>
+                <Text style={styles.summaryValue}>Instant (HTTP 403)</Text>
+              </View>
             </View>
           </View>
 
-          <View style={styles.summaryDivider} />
-
-          <View style={styles.summaryList}>
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryLabel}>Expires:</Text>
-              <Text style={styles.summaryValue}>{expiresIn || '—'}</Text>
-            </View>
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryLabel}>Views:</Text>
-              <Text style={styles.summaryValue}>
-                {validMaxViews ? `${validMaxViews} maximum` : '—'}
-              </Text>
-            </View>
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryLabel}>Viewer name:</Text>
-              <Text style={styles.summaryValue}>
-                {requireViewerName ? 'Required' : 'Optional'}
-              </Text>
-            </View>
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryLabel}>OTP:</Text>
-              <Text style={styles.summaryValue}>
-                {requireOtp ? 'Required' : 'Off'}
-              </Text>
-            </View>
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryLabel}>Downloads:</Text>
-              <Text style={styles.summaryValue}>
-                {allowDownload ? 'Allowed' : 'Blocked'}
-              </Text>
-            </View>
-          </View>
-        </View>
-
-        {/* 9. PRIMARY & SECONDARY ACTIONS */}
-        <View style={styles.actionsSection}>
-          <TouchableOpacity
-            style={styles.continueButton}
-            onPress={handleContinue}
-            activeOpacity={0.85}
-          >
-            <Text style={styles.continueButtonText}>Continue to link</Text>
-            <Ionicons name="arrow-forward" size={16} color="#ffffff" />
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.saveDraftButton}
-            onPress={handleSaveDraft}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="bookmark-outline" size={16} color="#0056A2" />
-            <Text style={styles.saveDraftButtonText}>Save draft</Text>
-          </TouchableOpacity>
-
-          {draftSaved ? (
-            <View style={styles.draftHintRow}>
-              <Ionicons name="checkmark-circle" size={14} color="#15803d" />
-              <Text style={styles.draftHintText}>Draft saved locally</Text>
-            </View>
+          {timedOutWarning ? (
+            <InlineNotice
+              tone="warning"
+              message={timedOutWarning}
+              actionLabel="Check Sharing Hub"
+              onAction={() => onSharingPress?.()}
+            />
           ) : null}
-        </View>
-      </ScrollView>
 
-      {/* 10. OWNER SHARING / HEALTH SUBMODULE BOTTOM NAV (SHARING ACTIVE) */}
+          {submitError ? (
+            <InlineNotice
+              tone="error"
+              message={submitError}
+              onDismiss={() => setSubmitError(null)}
+            />
+          ) : null}
+
+          {/* PRIMARY & SECONDARY ACTIONS */}
+          <View style={styles.actionsSection}>
+            <TouchableOpacity
+              style={[
+                styles.continueButton,
+                submitting ? styles.disabledButton : null,
+              ]}
+              onPress={handleCreateSecureLink}
+              disabled={submitting}
+              activeOpacity={0.85}
+            >
+              {submitting ? (
+                <ActivityIndicator size="small" color="#ffffff" />
+              ) : (
+                <Ionicons name="link-outline" size={17} color="#ffffff" />
+              )}
+              <Text style={styles.continueButtonText}>
+                {submitting
+                  ? 'Creating secure link...'
+                  : 'Create secure link'}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.saveDraftButton}
+              onPress={handleSaveDraft}
+              disabled={submitting}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="bookmark-outline" size={16} color="#0056A2" />
+              <Text style={styles.saveDraftButtonText}>Save draft</Text>
+            </TouchableOpacity>
+
+            {draftSaved ? (
+              <InlineNotice
+                tone="success"
+                message="Draft saved for this session."
+              />
+            ) : null}
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+
+      {/* BOTTOM NAV */}
       <View style={styles.bottomTabBar}>
         <TouchableOpacity
           style={styles.tabItem}
@@ -583,6 +656,9 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#ffffff',
   },
+  flexOne: {
+    flex: 1,
+  },
   headerBar: {
     height: 58,
     backgroundColor: '#ffffff',
@@ -600,29 +676,17 @@ const styles = StyleSheet.create({
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
   },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
     borderColor: '#e2e8f0',
     alignItems: 'center',
     justifyContent: 'center',
-    position: 'relative',
-  },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
   },
   scrollView: {
     flex: 1,
@@ -632,6 +696,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 14,
     paddingBottom: 24,
+    gap: 14,
   },
   backButton: {
     flexDirection: 'row',
@@ -640,7 +705,6 @@ const styles = StyleSheet.create({
     gap: 2,
     paddingVertical: 4,
     paddingRight: 8,
-    marginBottom: 10,
   },
   backButtonText: {
     fontSize: 13.5,
@@ -648,14 +712,13 @@ const styles = StyleSheet.create({
     color: '#0056A2',
   },
   pageIntro: {
-    marginBottom: 14,
+    gap: 4,
   },
   eyebrow: {
     fontSize: 10.5,
     fontWeight: '700',
     letterSpacing: 0.9,
     color: '#0056A2',
-    marginBottom: 4,
   },
   pageTitle: {
     fontSize: 24,
@@ -663,12 +726,11 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#0f172a',
     letterSpacing: -0.3,
-    marginBottom: 5,
   },
   pageSubtitle: {
-    fontSize: 13,
-    lineHeight: 19,
+    fontSize: 13.5,
     color: '#475569',
+    lineHeight: 19,
   },
   stepSection: {
     backgroundColor: '#ffffff',
@@ -676,7 +738,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#e2e8f0',
     padding: 13,
-    marginBottom: 16,
   },
   stepLabel: {
     fontSize: 12.5,
@@ -705,20 +766,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#e2e8f0',
     padding: 16,
-    marginBottom: 14,
-    shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.03,
-    shadowRadius: 6,
-    elevation: 1,
-  },
-  summaryCard: {
-    backgroundColor: '#ffffff',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#bfdbfe',
-    padding: 16,
-    marginBottom: 16,
   },
   cardHeaderRow: {
     flexDirection: 'row',
@@ -740,8 +787,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  cardIconBoxSuccess: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    backgroundColor: '#dcfce7',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cardIconBoxMuted: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    backgroundColor: '#f1f5f9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   cardTitle: {
-    fontSize: 15.5,
+    fontSize: 15,
     fontWeight: '800',
     color: '#0f172a',
     flexShrink: 1,
@@ -754,12 +817,7 @@ const styles = StyleSheet.create({
   rowDivider: {
     height: 1,
     backgroundColor: '#f1f5f9',
-    marginVertical: 12,
-  },
-  summaryDivider: {
-    height: 1,
-    backgroundColor: '#e2e8f0',
-    marginVertical: 12,
+    marginVertical: 11,
   },
   fieldLabel: {
     fontSize: 11,
@@ -775,6 +833,7 @@ const styles = StyleSheet.create({
     borderColor: '#cbd5e1',
     borderRadius: 10,
     paddingHorizontal: 12,
+    paddingVertical: 10,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -785,6 +844,43 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: '600',
     color: '#0f172a',
+  },
+  inputBox: {
+    height: 46,
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  inputIcon: {
+    marginRight: 8,
+  },
+  textInput: {
+    flex: 1,
+    height: '100%',
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: '#0f172a',
+    padding: 0,
+  },
+  inputErrorBorder: {
+    borderColor: '#dc2626',
+    backgroundColor: '#fef2f2',
+  },
+  errorText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#dc2626',
+    marginTop: 5,
+  },
+  helperText: {
+    fontSize: 11.5,
+    color: '#64748b',
+    marginTop: 5,
+    lineHeight: 16.5,
   },
   dropdownMenu: {
     marginTop: 6,
@@ -810,184 +906,156 @@ const styles = StyleSheet.create({
     backgroundColor: '#eff6ff',
   },
   dropdownOptionText: {
-    fontSize: 13,
+    flex: 1,
+    fontSize: 13.5,
     fontWeight: '600',
-    color: '#0f172a',
+    color: '#334155',
   },
   dropdownOptionTextSelected: {
     color: '#0056A2',
     fontWeight: '700',
   },
-  inputBox: {
-    height: 46,
-    backgroundColor: '#f8fafc',
-    borderWidth: 1,
-    borderColor: '#cbd5e1',
-    borderRadius: 10,
-    paddingHorizontal: 12,
+  enforcedRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
+    gap: 9,
   },
-  inputIcon: {
-    marginRight: 8,
+  enforcedIcon: {
+    marginTop: 2,
   },
-  textInput: {
-    flex: 1,
-    height: '100%',
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#0f172a',
-    padding: 0,
+  disabledControlRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    opacity: 0.85,
   },
-  inputErrorBorder: {
-    borderColor: '#dc2626',
-    backgroundColor: '#fef2f2',
-  },
-  errorText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: '#dc2626',
-    marginTop: 6,
-  },
-  helperText: {
-    fontSize: 11.5,
-    lineHeight: 16,
-    color: '#64748b',
-    marginTop: 6,
-  },
-  toggleRow: {
+  controlHeaderLine: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 12,
+    gap: 8,
+    marginBottom: 3,
+    flexWrap: 'wrap',
+  },
+  disabledControlTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  unavailableBadge: {
+    backgroundColor: '#f1f5f9',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  unavailableBadgeText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#475569',
   },
   toggleTextCol: {
     flex: 1,
-    minWidth: 0,
+    gap: 2,
   },
   toggleTitle: {
     fontSize: 13.5,
     fontWeight: '700',
     color: '#0f172a',
-    marginBottom: 3,
   },
   toggleHelper: {
     fontSize: 12,
-    lineHeight: 17,
     color: '#64748b',
+    lineHeight: 17.5,
   },
-  switchTrack: {
-    width: 46,
-    height: 26,
-    borderRadius: 13,
-    padding: 3,
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  switchTrackOn: {
-    backgroundColor: '#0056A2',
-  },
-  switchTrackOff: {
-    backgroundColor: '#cbd5e1',
-  },
-  switchThumb: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
+  summaryCard: {
     backgroundColor: '#ffffff',
-  },
-  switchThumbOn: {
-    alignSelf: 'flex-end',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+    padding: 15,
   },
   protectedBadge: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 4,
     backgroundColor: '#f0fdf4',
     borderWidth: 1,
     borderColor: '#bbf7d0',
+    borderRadius: 999,
     paddingHorizontal: 9,
     paddingVertical: 3,
-    borderRadius: 999,
-    gap: 4,
-    flexShrink: 0,
   },
   protectedBadgeText: {
     fontSize: 11,
     fontWeight: '700',
     color: '#15803d',
   },
+  summaryDivider: {
+    height: 1,
+    backgroundColor: '#e2e8f0',
+    marginVertical: 11,
+  },
   summaryList: {
-    gap: 8,
+    gap: 7,
   },
   summaryRow: {
     flexDirection: 'row',
-    alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
   },
   summaryLabel: {
     fontSize: 12.5,
-    fontWeight: '600',
     color: '#64748b',
+    fontWeight: '500',
   },
   summaryValue: {
     fontSize: 13,
     fontWeight: '700',
     color: '#0f172a',
+    textAlign: 'right',
+    flex: 1,
   },
   actionsSection: {
     gap: 10,
-    marginBottom: 4,
   },
   continueButton: {
-    height: 48,
     backgroundColor: '#0056A2',
     borderRadius: 12,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 7,
-    shadowColor: '#0056A2',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.18,
-    shadowRadius: 8,
-    elevation: 3,
+    gap: 8,
+  },
+  disabledButton: {
+    opacity: 0.6,
   },
   continueButtonText: {
-    fontSize: 14,
+    fontSize: 14.5,
     fontWeight: '700',
     color: '#ffffff',
   },
   saveDraftButton: {
-    height: 46,
     backgroundColor: '#ffffff',
-    borderWidth: 1.2,
-    borderColor: '#0056A2',
     borderRadius: 12,
+    paddingVertical: 13,
+    paddingHorizontal: 16,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 7,
   },
   saveDraftButtonText: {
-    fontSize: 13.5,
+    fontSize: 14,
     fontWeight: '700',
     color: '#0056A2',
   },
-  draftHintRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    paddingTop: 2,
-  },
-  draftHintText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#15803d',
-  },
   bottomTabBar: {
-    height: 56,
+    height: 60,
     backgroundColor: '#ffffff',
     borderTopWidth: 1,
     borderTopColor: '#e2e8f0',
@@ -999,8 +1067,7 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 6,
-    gap: 2,
+    gap: 3,
   },
   tabLabel: {
     fontSize: 11,

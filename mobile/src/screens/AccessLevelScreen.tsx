@@ -1,30 +1,43 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
+  Image,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
   StyleSheet,
   Text,
-  View,
   TextInput,
   TouchableOpacity,
-  ScrollView,
-  Image,
+  View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { VehicleItem } from './VehiclesScreen';
-
-export type AccessLevelOption = 'view' | 'review';
+import { vehiclesService } from '../services/vehicles.service';
+import { ApiError } from '../types/api.types';
+import {
+  SharePermissionLevel,
+  vehicleToVehicleItem,
+} from '../types/domain.types';
+import { SHARE_EXPIRY_OPTIONS } from '../utils/sharing';
+import { InlineNotice, NotificationBellButton } from '../components/ui';
 
 export type AccessLevelStep1Data = {
+  vehicleId: string;
+  vehicle: string;
   recipientName: string;
   recipientEmail: string;
-  vehicle: string;
-  accessLevel: AccessLevelOption;
+  permissionLevel: SharePermissionLevel;
+  expiresIn: string;
 };
 
 export interface AccessLevelScreenProps {
   selectedVehicle?: VehicleItem | null;
   vehicles?: VehicleItem[];
+  unreadNotificationsCount?: number;
   initialDraft?: AccessLevelStep1Data | null;
+  onVehiclesLoaded?: (vehicles: VehicleItem[]) => void;
   onBackPress?: (currentDraft: AccessLevelStep1Data) => void;
   onNotificationsPress?: () => void;
   onMenuPress?: () => void;
@@ -37,41 +50,55 @@ export interface AccessLevelScreenProps {
 }
 
 type ValidationErrors = Partial<
-  Record<'recipientName' | 'recipientEmail' | 'vehicle' | 'accessLevel', string>
+  Record<
+    'vehicleId' | 'recipientName' | 'recipientEmail' | 'permissionLevel' | 'expiresIn',
+    string
+  >
 >;
 
-interface AccessOptionConfig {
-  id: AccessLevelOption;
+interface PermissionOptionConfig {
+  id: SharePermissionLevel;
   title: string;
   badge?: string;
   description: string;
   points: string[];
 }
 
-const DEFAULT_VEHICLE_LABEL = 'WP ABC-1234 · Toyota Aqua';
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-const ACCESS_OPTIONS: AccessOptionConfig[] = [
+const PERMISSION_OPTIONS: PermissionOptionConfig[] = [
   {
-    id: 'view',
-    title: 'View only',
+    id: 'selected',
+    title: 'Selected records',
     badge: 'Recommended',
-    description: 'Recipient can view the selected protected records.',
+    description:
+      'Choose specific canonical sections (service history and/or verified documents).',
     points: [
-      'View approved vehicle records',
-      'No record changes',
-      'No approval decisions',
+      'Server-enforced section allowlist',
+      'Costs & private owner contact hidden',
+      'Time-limited & revocable anytime',
     ],
   },
   {
-    id: 'review',
-    title: 'Review',
+    id: 'limited',
+    title: 'Limited view',
     description:
-      'Recipient can review selected records and provide a review decision.',
+      'Share vehicle passport basics and service dates/mileage/workshops only.',
     points: [
-      'View selected records',
-      'Review submitted information',
-      'Record a review outcome locally',
+      'Service costs & internal notes stripped',
+      'All documents excluded by server',
+      'Read-only watermarked viewing',
+    ],
+  },
+  {
+    id: 'full',
+    title: 'Full read-only',
+    description:
+      'Share complete service history (including costs) and verified documents.',
+    points: [
+      'Full service & document visibility',
+      'Owner email & phone remain private',
+      'Strictly read-only (no edits)',
     ],
   },
 ];
@@ -82,8 +109,10 @@ function formatOwnerVehicleLabel(vehicle: VehicleItem): string {
 
 export const AccessLevelScreen: React.FC<AccessLevelScreenProps> = ({
   selectedVehicle,
-  vehicles = [],
+  vehicles: propVehicles = [],
+  unreadNotificationsCount = 0,
   initialDraft,
+  onVehiclesLoaded,
   onBackPress,
   onNotificationsPress,
   onMenuPress,
@@ -94,44 +123,87 @@ export const AccessLevelScreen: React.FC<AccessLevelScreenProps> = ({
   onSharingPress,
   onHealthPress,
 }) => {
-  const vehicleOptions = useMemo(() => {
-    const list: string[] = [DEFAULT_VEHICLE_LABEL];
-    if (selectedVehicle) {
-      const selectedLabel = formatOwnerVehicleLabel(selectedVehicle);
-      if (!list.includes(selectedLabel)) {
-        list.unshift(selectedLabel);
-      }
-    }
-    vehicles.forEach((v) => {
-      const label = formatOwnerVehicleLabel(v);
-      if (!list.includes(label)) {
-        list.push(label);
-      }
-    });
-    return list;
-  }, [selectedVehicle, vehicles]);
+  const [ownerVehicles, setOwnerVehicles] = useState<VehicleItem[]>(propVehicles);
+  const [loadingVehicles, setLoadingVehicles] = useState<boolean>(
+    propVehicles.length === 0
+  );
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const initialVehicle =
-    initialDraft?.vehicle ||
-    (selectedVehicle
-      ? formatOwnerVehicleLabel(selectedVehicle)
-      : DEFAULT_VEHICLE_LABEL);
+  const resolveInitialVehicle = useCallback(
+    (list: VehicleItem[]): VehicleItem | null => {
+      if (initialDraft?.vehicleId) {
+        const match = list.find((v) => v.id === initialDraft.vehicleId);
+        if (match) return match;
+      }
+      if (selectedVehicle && list.some((v) => v.id === selectedVehicle.id)) {
+        return selectedVehicle;
+      }
+      return list[0] ?? selectedVehicle ?? null;
+    },
+    [initialDraft?.vehicleId, selectedVehicle]
+  );
 
+  const initialVeh = resolveInitialVehicle(propVehicles);
+  const [vehicleId, setVehicleId] = useState<string>(initialVeh?.id ?? '');
+  const [vehicleLabel, setVehicleLabel] = useState<string>(
+    initialVeh ? formatOwnerVehicleLabel(initialVeh) : ''
+  );
   const [recipientName, setRecipientName] = useState<string>(
-    initialDraft?.recipientName ?? 'N. Fernando · Ceylinco Insurance'
+    initialDraft?.recipientName ?? ''
   );
   const [recipientEmail, setRecipientEmail] = useState<string>(
-    initialDraft?.recipientEmail ?? 'inspection@ceylinco.lk'
+    initialDraft?.recipientEmail ?? ''
   );
-  const [vehicle, setVehicle] = useState<string>(initialVehicle);
-  const [accessLevel, setAccessLevel] = useState<AccessLevelOption>(
-    initialDraft?.accessLevel ?? 'view'
+  const [permissionLevel, setPermissionLevel] = useState<SharePermissionLevel>(
+    initialDraft?.permissionLevel ?? 'selected'
+  );
+  const [expiresIn, setExpiresIn] = useState<string>(
+    initialDraft?.expiresIn ?? '48 hours'
   );
 
-  const [vehicleDropdownOpen, setVehicleDropdownOpen] =
-    useState<boolean>(false);
+  const [dropdownOpen, setDropdownOpen] = useState<boolean>(false);
   const [errors, setErrors] = useState<ValidationErrors>({});
   const [draftSaved, setDraftSaved] = useState<boolean>(false);
+
+  const fetchOwnerVehicles = useCallback(async () => {
+    setLoadingVehicles(true);
+    setLoadError(null);
+    try {
+      const list = await vehiclesService.getVehicles();
+      const mapped = list.map(vehicleToVehicleItem);
+      setOwnerVehicles(mapped);
+      onVehiclesLoaded?.(mapped);
+      if (mapped.length > 0) {
+        const chosen = resolveInitialVehicle(mapped) ?? mapped[0];
+        setVehicleId((prev) => prev || chosen.id);
+        setVehicleLabel((prev) => prev || formatOwnerVehicleLabel(chosen));
+      }
+    } catch (err) {
+      setLoadError(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to load your registered vehicles right now.'
+      );
+    } finally {
+      setLoadingVehicles(false);
+    }
+  }, [onVehiclesLoaded, resolveInitialVehicle]);
+
+  useEffect(() => {
+    if (propVehicles.length > 0) {
+      setOwnerVehicles(propVehicles);
+      setLoadingVehicles(false);
+      if (!vehicleId) {
+        const chosen = resolveInitialVehicle(propVehicles);
+        if (chosen) {
+          setVehicleId(chosen.id);
+          setVehicleLabel(formatOwnerVehicleLabel(chosen));
+        }
+      }
+      return;
+    }
+    fetchOwnerVehicles();
+  }, [propVehicles.length]);
 
   const clearFieldError = (field: keyof ValidationErrors) => {
     setErrors((prev) => {
@@ -143,51 +215,49 @@ export const AccessLevelScreen: React.FC<AccessLevelScreenProps> = ({
   };
 
   const buildPayload = (): AccessLevelStep1Data => ({
+    vehicleId: vehicleId.trim(),
+    vehicle: vehicleLabel.trim(),
     recipientName: recipientName.trim(),
     recipientEmail: recipientEmail.trim(),
-    vehicle: vehicle.trim(),
-    accessLevel,
+    permissionLevel,
+    expiresIn,
   });
 
   const validateForm = (): boolean => {
     const nextErrors: ValidationErrors = {};
-
+    if (!vehicleId.trim()) {
+      nextErrors.vehicleId = 'Please select one of your registered vehicles.';
+    }
     if (!recipientName.trim()) {
-      nextErrors.recipientName = 'Recipient name or entity is required.';
+      nextErrors.recipientName = 'Recipient name or organization is required.';
     }
     if (!recipientEmail.trim()) {
       nextErrors.recipientEmail = 'Recipient email address is required.';
     } else if (!EMAIL_REGEX.test(recipientEmail.trim())) {
       nextErrors.recipientEmail = 'Please enter a valid email address.';
     }
-    if (!vehicle.trim()) {
-      nextErrors.vehicle = 'Please select a vehicle.';
+    if (!expiresIn) {
+      nextErrors.expiresIn = 'Please select an expiration window.';
     }
-    if (accessLevel !== 'view' && accessLevel !== 'review') {
-      nextErrors.accessLevel = 'Please select an access level.';
-    }
-
     setErrors(nextErrors);
     return Object.keys(nextErrors).length === 0;
   };
 
   const handleContinue = () => {
-    setVehicleDropdownOpen(false);
-    if (!validateForm()) {
-      return;
-    }
+    setDropdownOpen(false);
+    if (!validateForm()) return;
+    setDraftSaved(false);
     onContinuePress?.(buildPayload());
   };
 
   const handleSaveDraft = () => {
-    setVehicleDropdownOpen(false);
+    setDropdownOpen(false);
     setDraftSaved(true);
     onSaveDraftPress?.(buildPayload());
   };
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* 1. HEADER */}
       <View style={styles.headerBar}>
         <Image
           source={require('../../assets/autocare-logo.png')}
@@ -196,18 +266,11 @@ export const AccessLevelScreen: React.FC<AccessLevelScreenProps> = ({
           accessible
           accessibilityLabel="AutoCare 360 Logo"
         />
-
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
-            onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
-          </TouchableOpacity>
-
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
+            onPress={onNotificationsPress}
+          />
           <TouchableOpacity
             style={styles.headerIconButton}
             onPress={() => onMenuPress?.()}
@@ -219,374 +282,342 @@ export const AccessLevelScreen: React.FC<AccessLevelScreenProps> = ({
         </View>
       </View>
 
-      {/* SCROLLABLE BODY */}
-      <ScrollView
-        style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
-        {/* 2. BACK + PAGE INTRO */}
-        <TouchableOpacity
-          style={styles.backButton}
-          onPress={() => onBackPress?.(buildPayload())}
-          activeOpacity={0.7}
-          accessibilityLabel="Back to Secure Sharing Hub"
+        <ScrollView
+          style={styles.scrollView}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
         >
-          <Ionicons name="chevron-back" size={18} color="#0056A2" />
-          <Text style={styles.backButtonText}>Back</Text>
-        </TouchableOpacity>
-
-        <View style={styles.pageIntro}>
-          <Text style={styles.eyebrow}>BR-6 · ACCESS PERMISSIONS</Text>
-          <Text style={styles.pageTitle}>Access level</Text>
-          <Text style={styles.pageSubtitle}>
-            Choose how this recipient can use the selected vehicle records.
-          </Text>
-        </View>
-
-        {/* 3. STEP INDICATOR */}
-        <View style={styles.stepSection}>
-          <Text style={styles.stepLabel}>Step 1 of 3 · Access level</Text>
-          <View style={styles.stepProgressRow}>
-            <View style={[styles.stepSegment, styles.stepSegmentActive]} />
-            <View style={[styles.stepSegment, styles.stepSegmentInactive]} />
-            <View style={[styles.stepSegment, styles.stepSegmentInactive]} />
-          </View>
-        </View>
-
-        {/* 4. RECIPIENT CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="person-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Recipient</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          {/* NAME / ENTITY */}
-          <View style={styles.fieldGroup}>
-            <Text style={styles.fieldLabel}>NAME / ENTITY</Text>
-            <View
-              style={[
-                styles.inputBox,
-                errors.recipientName ? styles.inputErrorBorder : null,
-              ]}
-            >
-              <Ionicons
-                name="business-outline"
-                size={16}
-                color="#64748b"
-                style={styles.inputIcon}
-              />
-              <TextInput
-                style={styles.textInput}
-                value={recipientName}
-                onChangeText={(text) => {
-                  setRecipientName(text);
-                  setDraftSaved(false);
-                  clearFieldError('recipientName');
-                }}
-                placeholder="N. Fernando · Ceylinco Insurance"
-                placeholderTextColor="#94a3b8"
-                accessibilityLabel="Recipient name or entity"
-              />
-            </View>
-            {errors.recipientName ? (
-              <Text style={styles.errorText}>{errors.recipientName}</Text>
-            ) : null}
-          </View>
-
-          {/* EMAIL */}
-          <View style={styles.fieldGroupLast}>
-            <Text style={styles.fieldLabel}>EMAIL</Text>
-            <View
-              style={[
-                styles.inputBox,
-                errors.recipientEmail ? styles.inputErrorBorder : null,
-              ]}
-            >
-              <Ionicons
-                name="mail-outline"
-                size={16}
-                color="#64748b"
-                style={styles.inputIcon}
-              />
-              <TextInput
-                style={styles.textInput}
-                value={recipientEmail}
-                onChangeText={(text) => {
-                  setRecipientEmail(text);
-                  setDraftSaved(false);
-                  clearFieldError('recipientEmail');
-                }}
-                autoCapitalize="none"
-                autoCorrect={false}
-                keyboardType="email-address"
-                placeholder="inspection@ceylinco.lk"
-                placeholderTextColor="#94a3b8"
-                accessibilityLabel="Recipient email"
-              />
-            </View>
-            {errors.recipientEmail ? (
-              <Text style={styles.errorText}>{errors.recipientEmail}</Text>
-            ) : null}
-          </View>
-        </View>
-
-        {/* 5. VEHICLE CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="car-sport-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Vehicle</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          <Text style={styles.fieldLabel}>VEHICLE</Text>
           <TouchableOpacity
-            style={[
-              styles.selectorBox,
-              errors.vehicle ? styles.inputErrorBorder : null,
-            ]}
-            onPress={() => setVehicleDropdownOpen((prev) => !prev)}
-            activeOpacity={0.8}
-            accessibilityLabel="Select vehicle"
+            style={styles.backButton}
+            onPress={() => onBackPress?.(buildPayload())}
+            activeOpacity={0.7}
           >
-            <Text style={styles.selectorText} numberOfLines={1}>
-              {vehicle}
+            <Ionicons name="chevron-back" size={18} color="#0056A2" />
+            <Text style={styles.backButtonText}>Back</Text>
+          </TouchableOpacity>
+
+          <View style={styles.pageIntro}>
+            <Text style={styles.eyebrow}>BR-6 · ACCESS PERMISSIONS</Text>
+            <Text style={styles.pageTitle}>Access level</Text>
+            <Text style={styles.pageSubtitle}>
+              Choose a recipient, vehicle, expiration window, and server-enforced read-only permission tier.
             </Text>
-            <Ionicons
-              name={vehicleDropdownOpen ? 'chevron-up' : 'chevron-down'}
-              size={18}
-              color="#64748b"
+          </View>
+
+          <View style={styles.stepSection}>
+            <Text style={styles.stepLabel}>Step 1 of 3 · Access level</Text>
+            <View style={styles.stepProgressRow}>
+              <View style={[styles.stepSegment, styles.stepSegmentActive]} />
+              <View style={styles.stepSegment} />
+              <View style={styles.stepSegment} />
+            </View>
+          </View>
+
+          {loadError ? (
+            <InlineNotice
+              tone="error"
+              message={loadError}
+              actionLabel="Retry"
+              onAction={fetchOwnerVehicles}
             />
-          </TouchableOpacity>
-          {errors.vehicle ? (
-            <Text style={styles.errorText}>{errors.vehicle}</Text>
           ) : null}
 
-          {vehicleDropdownOpen ? (
-            <View style={styles.dropdownMenu}>
-              {vehicleOptions.map((option, idx) => {
-                const isSelected = option === vehicle;
-                return (
-                  <TouchableOpacity
-                    key={option}
-                    style={[
-                      styles.dropdownOption,
-                      idx < vehicleOptions.length - 1
-                        ? styles.dropdownOptionBorder
-                        : null,
-                      isSelected ? styles.dropdownOptionSelected : null,
-                    ]}
-                    onPress={() => {
-                      setVehicle(option);
-                      setVehicleDropdownOpen(false);
-                      setDraftSaved(false);
-                      clearFieldError('vehicle');
-                    }}
-                    activeOpacity={0.75}
-                  >
-                    <Text
-                      style={[
-                        styles.dropdownOptionText,
-                        isSelected ? styles.dropdownOptionTextSelected : null,
-                      ]}
-                    >
-                      {option}
-                    </Text>
-                    {isSelected ? (
-                      <Ionicons name="checkmark" size={17} color="#0056A2" />
-                    ) : null}
-                  </TouchableOpacity>
-                );
-              })}
+          {!loadingVehicles && ownerVehicles.length === 0 ? (
+            <View style={styles.emptyCard}>
+              <Ionicons name="car-outline" size={28} color="#0056A2" />
+              <Text style={styles.emptyTitle}>No vehicles registered yet</Text>
+              <Text style={styles.emptySubtitle}>
+                Register a vehicle in My Vehicles before granting record access permissions.
+              </Text>
+              <TouchableOpacity
+                style={styles.primaryButton}
+                onPress={() => onVehiclesPress?.()}
+              >
+                <Text style={styles.primaryButtonText}>Go to My Vehicles</Text>
+              </TouchableOpacity>
             </View>
-          ) : null}
-        </View>
+          ) : (
+            <>
+              <View style={styles.card}>
+                <View style={styles.cardHeaderRow}>
+                  <View style={styles.cardIconBox}>
+                    <Ionicons name="person-outline" size={17} color="#0056A2" />
+                  </View>
+                  <Text style={styles.cardTitle}>Recipient &amp; vehicle</Text>
+                </View>
 
-        {/* 6. CHOOSE ACCESS LEVEL CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="key-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Choose access level</Text>
-          </View>
+                <View style={styles.divider} />
 
-          <View style={styles.divider} />
-
-          <View style={styles.optionsList}>
-            {ACCESS_OPTIONS.map((option) => {
-              const isSelected = accessLevel === option.id;
-              return (
-                <TouchableOpacity
-                  key={option.id}
-                  style={[
-                    styles.optionCard,
-                    isSelected ? styles.optionCardSelected : null,
-                  ]}
-                  onPress={() => {
-                    setAccessLevel(option.id);
-                    setDraftSaved(false);
-                    clearFieldError('accessLevel');
-                  }}
-                  activeOpacity={0.82}
-                  accessibilityRole="radio"
-                  accessibilityState={{ checked: isSelected }}
-                >
-                  <View style={styles.optionHeaderRow}>
-                    <View style={styles.optionTitleGroup}>
-                      <View
-                        style={[
-                          styles.radioOuter,
-                          isSelected ? styles.radioOuterSelected : null,
-                        ]}
-                      >
-                        {isSelected ? <View style={styles.radioInner} /> : null}
-                      </View>
-                      <Text
-                        style={[
-                          styles.optionTitle,
-                          isSelected ? styles.optionTitleSelected : null,
-                        ]}
-                      >
-                        {option.title}
-                      </Text>
+                <View style={styles.fieldGroup}>
+                  <Text style={styles.fieldLabel}>Vehicle *</Text>
+                  {loadingVehicles ? (
+                    <View style={styles.loadingRow}>
+                      <ActivityIndicator size="small" color="#0056A2" />
+                      <Text style={styles.loadingText}>Loading your vehicles...</Text>
                     </View>
-
-                    {option.badge ? (
-                      <View style={styles.recommendedBadge}>
-                        <Text style={styles.recommendedBadgeText}>
-                          {option.badge}
+                  ) : (
+                    <>
+                      <TouchableOpacity
+                        style={[
+                          styles.dropdownTrigger,
+                          errors.vehicleId ? styles.inputError : null,
+                        ]}
+                        onPress={() => setDropdownOpen((p) => !p)}
+                        activeOpacity={0.8}
+                      >
+                        <Text
+                          style={[
+                            styles.dropdownValue,
+                            !vehicleLabel ? { color: '#94a3b8' } : null,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {vehicleLabel || 'Select a vehicle'}
                         </Text>
-                      </View>
-                    ) : null}
-                  </View>
-
-                  <Text style={styles.optionDescription}>
-                    {option.description}
-                  </Text>
-
-                  <View style={styles.optionPointsList}>
-                    {option.points.map((point) => (
-                      <View key={point} style={styles.optionPointRow}>
                         <Ionicons
-                          name="checkmark-circle"
-                          size={14}
-                          color={isSelected ? '#0056A2' : '#64748b'}
+                          name={dropdownOpen ? 'chevron-up' : 'chevron-down'}
+                          size={18}
+                          color="#64748b"
                         />
-                        <Text style={styles.optionPointText}>{point}</Text>
-                      </View>
-                    ))}
+                      </TouchableOpacity>
+
+                      {dropdownOpen ? (
+                        <View style={styles.dropdownMenu}>
+                          {ownerVehicles.map((v) => {
+                            const label = formatOwnerVehicleLabel(v);
+                            const active = v.id === vehicleId;
+                            return (
+                              <TouchableOpacity
+                                key={v.id}
+                                style={[
+                                  styles.dropdownOption,
+                                  active ? styles.dropdownOptionActive : null,
+                                ]}
+                                onPress={() => {
+                                  setVehicleId(v.id);
+                                  setVehicleLabel(label);
+                                  setDropdownOpen(false);
+                                  clearFieldError('vehicleId');
+                                }}
+                              >
+                                <Text
+                                  style={[
+                                    styles.dropdownOptionText,
+                                    active ? styles.dropdownOptionTextActive : null,
+                                  ]}
+                                >
+                                  {label}
+                                </Text>
+                                {active ? (
+                                  <Ionicons name="checkmark" size={16} color="#0056A2" />
+                                ) : null}
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+                      ) : null}
+                    </>
+                  )}
+                  {errors.vehicleId ? (
+                    <Text style={styles.errorText}>{errors.vehicleId}</Text>
+                  ) : null}
+                </View>
+
+                <View style={styles.fieldGroup}>
+                  <Text style={styles.fieldLabel}>Recipient name or organization *</Text>
+                  <TextInput
+                    style={[
+                      styles.textInput,
+                      errors.recipientName ? styles.inputError : null,
+                    ]}
+                    placeholder="Enter recipient name or company"
+                    placeholderTextColor="#94a3b8"
+                    value={recipientName}
+                    onChangeText={(val) => {
+                      setRecipientName(val);
+                      setDraftSaved(false);
+                      clearFieldError('recipientName');
+                    }}
+                    returnKeyType="next"
+                  />
+                  {errors.recipientName ? (
+                    <Text style={styles.errorText}>{errors.recipientName}</Text>
+                  ) : null}
+                </View>
+
+                <View style={styles.fieldGroup}>
+                  <Text style={styles.fieldLabel}>Recipient email *</Text>
+                  <TextInput
+                    style={[
+                      styles.textInput,
+                      errors.recipientEmail ? styles.inputError : null,
+                    ]}
+                    placeholder="Enter recipient email address"
+                    placeholderTextColor="#94a3b8"
+                    value={recipientEmail}
+                    onChangeText={(val) => {
+                      setRecipientEmail(val);
+                      setDraftSaved(false);
+                      clearFieldError('recipientEmail');
+                    }}
+                    keyboardType="email-address"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    returnKeyType="done"
+                  />
+                  {errors.recipientEmail ? (
+                    <Text style={styles.errorText}>{errors.recipientEmail}</Text>
+                  ) : null}
+                </View>
+
+                <View style={styles.fieldGroup}>
+                  <Text style={styles.fieldLabel}>Access duration *</Text>
+                  <View style={styles.expiryChipRow}>
+                    {SHARE_EXPIRY_OPTIONS.map((opt) => {
+                      const active = expiresIn === opt;
+                      return (
+                        <TouchableOpacity
+                          key={opt}
+                          style={[
+                            styles.expiryChip,
+                            active ? styles.expiryChipActive : null,
+                          ]}
+                          onPress={() => {
+                            setExpiresIn(opt);
+                            setDraftSaved(false);
+                            clearFieldError('expiresIn');
+                          }}
+                        >
+                          <Text
+                            style={[
+                              styles.expiryChipText,
+                              active ? styles.expiryChipTextActive : null,
+                            ]}
+                          >
+                            {opt}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
                   </View>
+                </View>
+              </View>
+
+              <View style={styles.card}>
+                <View style={styles.cardHeaderRow}>
+                  <View style={styles.cardIconBox}>
+                    <Ionicons name="shield-checkmark-outline" size={17} color="#0056A2" />
+                  </View>
+                  <Text style={styles.cardTitle}>Permission tier</Text>
+                </View>
+
+                <View style={styles.divider} />
+
+                <View style={{ gap: 10 }}>
+                  {PERMISSION_OPTIONS.map((option) => {
+                    const selected = permissionLevel === option.id;
+                    return (
+                      <TouchableOpacity
+                        key={option.id}
+                        style={[
+                          styles.optionCard,
+                          selected ? styles.optionCardSelected : null,
+                        ]}
+                        onPress={() => {
+                          setPermissionLevel(option.id);
+                          setDraftSaved(false);
+                        }}
+                        activeOpacity={0.82}
+                      >
+                        <View style={styles.optionHeader}>
+                          <View style={styles.optionTitleRow}>
+                            <Text style={styles.optionTitle}>{option.title}</Text>
+                            {option.badge ? (
+                              <View style={styles.recommendedPill}>
+                                <Text style={styles.recommendedPillText}>
+                                  {option.badge}
+                                </Text>
+                              </View>
+                            ) : null}
+                          </View>
+                          <Ionicons
+                            name={selected ? 'radio-button-on' : 'radio-button-off'}
+                            size={20}
+                            color={selected ? '#0056A2' : '#94a3b8'}
+                          />
+                        </View>
+                        <Text style={styles.optionDesc}>{option.description}</Text>
+                        <View style={styles.pointsCol}>
+                          {option.points.map((pt) => (
+                            <View key={pt} style={styles.pointRow}>
+                              <Ionicons
+                                name="checkmark-circle-outline"
+                                size={14}
+                                color={selected ? '#0056A2' : '#64748b'}
+                              />
+                              <Text style={styles.pointText}>{pt}</Text>
+                            </View>
+                          ))}
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <View style={styles.infoNote}>
+                  <Ionicons name="information-circle-outline" size={15} color="#0056A2" />
+                  <Text style={styles.infoNoteText}>
+                    All permissions are server-enforced read-only access links. Recipient writeback/approval is not supported by the backend.
+                  </Text>
+                </View>
+              </View>
+
+              {draftSaved ? (
+                <Text style={styles.draftHintText}>Draft saved locally</Text>
+              ) : null}
+
+              <View style={styles.actionsCol}>
+                <TouchableOpacity
+                  style={styles.primaryButton}
+                  onPress={handleContinue}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.primaryButtonText}>Continue</Text>
+                  <Ionicons name="arrow-forward" size={16} color="#ffffff" />
                 </TouchableOpacity>
-              );
-            })}
-          </View>
 
-          {errors.accessLevel ? (
-            <Text style={styles.errorText}>{errors.accessLevel}</Text>
-          ) : null}
-        </View>
+                <TouchableOpacity
+                  style={styles.secondaryButton}
+                  onPress={handleSaveDraft}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.secondaryButtonText}>Save draft</Text>
+                </TouchableOpacity>
+              </View>
+            </>
+          )}
+        </ScrollView>
+      </KeyboardAvoidingView>
 
-        {/* 7. SELECTED PERMISSION SUMMARY CARD */}
-        <View style={styles.summaryCard}>
-          <Text style={styles.cardTitle}>Selected permission</Text>
-          <View style={styles.summaryDivider} />
-
-          <View style={styles.summaryList}>
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryLabel}>Recipient</Text>
-              <Text style={styles.summaryValue}>
-                {recipientName.trim() || '—'}
-              </Text>
-            </View>
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryLabel}>Vehicle</Text>
-              <Text style={styles.summaryValue}>{vehicle || '—'}</Text>
-            </View>
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryLabel}>Access</Text>
-              <Text style={[styles.summaryValue, styles.summaryAccentValue]}>
-                {accessLevel === 'view' ? 'View only' : 'Review'}
-              </Text>
-            </View>
-          </View>
-        </View>
-
-        {/* 8. PRIMARY & SECONDARY ACTIONS */}
-        <View style={styles.actionsSection}>
-          <TouchableOpacity
-            style={styles.continueButton}
-            onPress={handleContinue}
-            activeOpacity={0.85}
-          >
-            <Text style={styles.continueButtonText}>Continue to records</Text>
-            <Ionicons name="arrow-forward" size={16} color="#ffffff" />
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.saveDraftButton}
-            onPress={handleSaveDraft}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="bookmark-outline" size={16} color="#0056A2" />
-            <Text style={styles.saveDraftButtonText}>Save draft</Text>
-          </TouchableOpacity>
-
-          {draftSaved ? (
-            <View style={styles.draftHintRow}>
-              <Ionicons name="checkmark-circle" size={14} color="#15803d" />
-              <Text style={styles.draftHintText}>Draft saved locally</Text>
-            </View>
-          ) : null}
-        </View>
-      </ScrollView>
-
-      {/* 9. OWNER SHARING / HEALTH SUBMODULE BOTTOM NAV (SHARING ACTIVE) */}
       <View style={styles.bottomTabBar}>
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onHomePress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Home"
-        >
+        <TouchableOpacity style={styles.tabItem} onPress={() => onHomePress?.()}>
           <Ionicons name="home-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Home</Text>
         </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onVehiclesPress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Vehicles"
-        >
+        <TouchableOpacity style={styles.tabItem} onPress={() => onVehiclesPress?.()}>
           <Ionicons name="car-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Vehicles</Text>
         </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onSharingPress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Sharing"
-        >
+        <TouchableOpacity style={styles.tabItem} onPress={() => onSharingPress?.()}>
           <Ionicons name="share-social" size={20} color="#0056A2" />
           <Text style={[styles.tabLabel, styles.tabLabelActive]}>Sharing</Text>
         </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onHealthPress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Health"
-        >
+        <TouchableOpacity style={styles.tabItem} onPress={() => onHealthPress?.()}>
           <Ionicons name="pulse-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Health</Text>
         </TouchableOpacity>
@@ -596,10 +627,7 @@ export const AccessLevelScreen: React.FC<AccessLevelScreenProps> = ({
 };
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: '#ffffff',
-  },
+  safeArea: { flex: 1, backgroundColor: '#f8fafc' },
   headerBar: {
     height: 58,
     backgroundColor: '#ffffff',
@@ -610,200 +638,68 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
   },
-  headerLogo: {
-    height: 36,
-    width: 152,
-  },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
+  headerLogo: { height: 36, width: 152 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
     borderColor: '#e2e8f0',
     alignItems: 'center',
     justifyContent: 'center',
-    position: 'relative',
   },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
-  },
-  scrollView: {
-    flex: 1,
-    backgroundColor: '#f8fafc',
-  },
-  scrollContent: {
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 24,
-  },
-  backButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 2,
-    paddingVertical: 4,
-    paddingRight: 8,
-    marginBottom: 10,
-  },
-  backButtonText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#0056A2',
-  },
-  pageIntro: {
-    marginBottom: 14,
-  },
-  eyebrow: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    letterSpacing: 0.9,
-    color: '#0056A2',
-    marginBottom: 4,
-  },
-  pageTitle: {
-    fontSize: 24,
-    lineHeight: 30,
-    fontWeight: '800',
-    color: '#0f172a',
-    letterSpacing: -0.3,
-    marginBottom: 5,
-  },
-  pageSubtitle: {
-    fontSize: 13,
-    lineHeight: 19,
-    color: '#475569',
-  },
-  stepSection: {
+  scrollView: { flex: 1 },
+  scrollContent: { padding: 16, paddingBottom: 28, gap: 12 },
+  backButton: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start' },
+  backButtonText: { fontSize: 13.5, fontWeight: '700', color: '#0056A2' },
+  pageIntro: { gap: 4 },
+  eyebrow: { fontSize: 10.5, fontWeight: '800', color: '#0056A2', letterSpacing: 0.8 },
+  pageTitle: { fontSize: 22, fontWeight: '800', color: '#0f172a' },
+  pageSubtitle: { fontSize: 12.5, color: '#64748b', lineHeight: 18 },
+  stepSection: { gap: 6 },
+  stepLabel: { fontSize: 12, fontWeight: '700', color: '#334155' },
+  stepProgressRow: { flexDirection: 'row', gap: 6 },
+  stepSegment: { flex: 1, height: 4, borderRadius: 2, backgroundColor: '#e2e8f0' },
+  stepSegmentActive: { backgroundColor: '#0056A2' },
+  card: {
     backgroundColor: '#ffffff',
     borderRadius: 14,
     borderWidth: 1,
     borderColor: '#e2e8f0',
-    padding: 13,
-    marginBottom: 16,
+    padding: 15,
+    gap: 12,
   },
-  stepLabel: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: '#0f172a',
-    marginBottom: 9,
-  },
-  stepProgressRow: {
-    flexDirection: 'row',
-    gap: 6,
-  },
-  stepSegment: {
-    flex: 1,
-    height: 6,
-    borderRadius: 999,
-  },
-  stepSegmentActive: {
-    backgroundColor: '#0056A2',
-  },
-  stepSegmentInactive: {
-    backgroundColor: '#dbeafe',
-  },
-  card: {
-    backgroundColor: '#ffffff',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    padding: 16,
-    marginBottom: 14,
-    shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.03,
-    shadowRadius: 6,
-    elevation: 1,
-  },
-  summaryCard: {
-    backgroundColor: '#ffffff',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#bfdbfe',
-    padding: 16,
-    marginBottom: 16,
-  },
-  cardHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 9,
-    flexShrink: 1,
-  },
+  cardHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 9 },
   cardIconBox: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
+    width: 32,
+    height: 32,
+    borderRadius: 9,
     backgroundColor: '#ebf5ff',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  cardTitle: {
-    fontSize: 15.5,
-    fontWeight: '800',
-    color: '#0f172a',
-    flexShrink: 1,
-  },
-  divider: {
-    height: 1,
-    backgroundColor: '#f1f5f9',
-    marginVertical: 13,
-  },
-  summaryDivider: {
-    height: 1,
-    backgroundColor: '#e2e8f0',
-    marginVertical: 12,
-  },
-  fieldGroup: {
-    marginBottom: 13,
-  },
-  fieldGroupLast: {
-    marginBottom: 0,
-  },
-  fieldLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 0.6,
-    color: '#475569',
-    marginBottom: 6,
-  },
-  inputBox: {
-    height: 46,
-    backgroundColor: '#f8fafc',
+  cardTitle: { fontSize: 15, fontWeight: '800', color: '#0f172a' },
+  divider: { height: 1, backgroundColor: '#f1f5f9' },
+  fieldGroup: { gap: 6 },
+  fieldLabel: { fontSize: 12, fontWeight: '700', color: '#334155' },
+  textInput: {
+    height: 44,
     borderWidth: 1,
     borderColor: '#cbd5e1',
     borderRadius: 10,
     paddingHorizontal: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  inputIcon: {
-    marginRight: 8,
-  },
-  textInput: {
-    flex: 1,
-    height: '100%',
     fontSize: 13.5,
-    fontWeight: '600',
     color: '#0f172a',
-    padding: 0,
+    backgroundColor: '#ffffff',
   },
-  selectorBox: {
-    minHeight: 46,
-    backgroundColor: '#f8fafc',
+  inputError: { borderColor: '#dc2626' },
+  errorText: { fontSize: 11.5, color: '#dc2626', fontWeight: '600' },
+  loadingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8 },
+  loadingText: { fontSize: 12.5, color: '#64748b' },
+  dropdownTrigger: {
+    height: 44,
     borderWidth: 1,
     borderColor: '#cbd5e1',
     borderRadius: 10,
@@ -811,245 +707,118 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
-  },
-  selectorText: {
-    flex: 1,
-    fontSize: 13.5,
-    fontWeight: '600',
-    color: '#0f172a',
-  },
-  dropdownMenu: {
-    marginTop: 6,
     backgroundColor: '#ffffff',
+  },
+  dropdownValue: { flex: 1, fontSize: 13.5, color: '#0f172a', fontWeight: '600' },
+  dropdownMenu: {
     borderWidth: 1,
     borderColor: '#cbd5e1',
     borderRadius: 10,
+    backgroundColor: '#ffffff',
     overflow: 'hidden',
   },
   dropdownOption: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 11,
     paddingHorizontal: 12,
-    gap: 8,
-  },
-  dropdownOptionBorder: {
+    paddingVertical: 11,
     borderBottomWidth: 1,
     borderBottomColor: '#f1f5f9',
   },
-  dropdownOptionSelected: {
-    backgroundColor: '#eff6ff',
-  },
-  dropdownOptionText: {
-    flex: 1,
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#0f172a',
-  },
-  dropdownOptionTextSelected: {
-    color: '#0056A2',
-    fontWeight: '700',
-  },
-  inputErrorBorder: {
-    borderColor: '#dc2626',
-    backgroundColor: '#fef2f2',
-  },
-  errorText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: '#dc2626',
-    marginTop: 5,
-  },
-  optionsList: {
-    gap: 11,
-  },
-  optionCard: {
-    backgroundColor: '#f8fafc',
-    borderWidth: 1.4,
-    borderColor: '#cbd5e1',
-    borderRadius: 14,
-    padding: 14,
-  },
-  optionCardSelected: {
-    backgroundColor: '#eff6ff',
-    borderColor: '#0056A2',
-  },
-  optionHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    marginBottom: 7,
-  },
-  optionTitleGroup: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 9,
-    flexShrink: 1,
-  },
-  radioOuter: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    borderWidth: 2,
-    borderColor: '#94a3b8',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#ffffff',
-    flexShrink: 0,
-  },
-  radioOuterSelected: {
-    borderColor: '#0056A2',
-  },
-  radioInner: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: '#0056A2',
-  },
-  optionTitle: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: '#0f172a',
-  },
-  optionTitleSelected: {
-    color: '#004684',
-  },
-  recommendedBadge: {
-    backgroundColor: '#dcfce7',
+  dropdownOptionActive: { backgroundColor: '#ebf5ff' },
+  dropdownOptionText: { fontSize: 13, color: '#0f172a', fontWeight: '500' },
+  dropdownOptionTextActive: { color: '#0056A2', fontWeight: '700' },
+  expiryChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  expiryChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
     borderWidth: 1,
-    borderColor: '#bbf7d0',
-    paddingHorizontal: 8,
+    borderColor: '#cbd5e1',
+    backgroundColor: '#ffffff',
+  },
+  expiryChipActive: { backgroundColor: '#0056A2', borderColor: '#0056A2' },
+  expiryChipText: { fontSize: 12, fontWeight: '600', color: '#475569' },
+  expiryChipTextActive: { color: '#ffffff', fontWeight: '700' },
+  optionCard: {
+    borderWidth: 1.2,
+    borderColor: '#e2e8f0',
+    borderRadius: 12,
+    padding: 13,
+    backgroundColor: '#f8fafc',
+    gap: 6,
+  },
+  optionCardSelected: { borderColor: '#0056A2', backgroundColor: '#f0f7ff' },
+  optionHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  optionTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  optionTitle: { fontSize: 14, fontWeight: '800', color: '#0f172a' },
+  recommendedPill: {
+    backgroundColor: '#dbeafe',
+    paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 999,
-    flexShrink: 0,
   },
-  recommendedBadgeText: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    color: '#15803d',
-  },
-  optionDescription: {
-    fontSize: 12.5,
-    lineHeight: 18,
-    color: '#475569',
-    marginBottom: 10,
-  },
-  optionPointsList: {
-    gap: 6,
-  },
-  optionPointRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-  },
-  optionPointText: {
-    flex: 1,
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#334155',
-  },
-  summaryList: {
-    gap: 8,
-  },
-  summaryRow: {
+  recommendedPillText: { fontSize: 10, fontWeight: '700', color: '#0056A2' },
+  optionDesc: { fontSize: 12, color: '#475569', lineHeight: 17 },
+  pointsCol: { gap: 4, marginTop: 2 },
+  pointRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  pointText: { fontSize: 11.5, color: '#334155', fontWeight: '500' },
+  infoNote: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 10,
+    gap: 7,
+    backgroundColor: '#ebf5ff',
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+    borderRadius: 10,
+    padding: 10,
   },
-  summaryLabel: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: '#64748b',
-    flexShrink: 0,
-  },
-  summaryValue: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#0f172a',
-    textAlign: 'right',
-    flex: 1,
-  },
-  summaryAccentValue: {
-    color: '#0056A2',
-  },
-  actionsSection: {
-    gap: 10,
-    marginBottom: 4,
-  },
-  continueButton: {
-    height: 48,
+  infoNoteText: { flex: 1, fontSize: 11.5, color: '#004684', lineHeight: 16 },
+  draftHintText: { fontSize: 12, color: '#15803d', fontWeight: '600', textAlign: 'center' },
+  actionsCol: { gap: 10 },
+  primaryButton: {
+    minHeight: 46,
     backgroundColor: '#0056A2',
     borderRadius: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 7,
-    shadowColor: '#0056A2',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.18,
-    shadowRadius: 8,
-    elevation: 3,
+    paddingHorizontal: 16,
   },
-  continueButtonText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#ffffff',
-  },
-  saveDraftButton: {
-    height: 46,
+  primaryButtonText: { fontSize: 14, fontWeight: '700', color: '#ffffff' },
+  secondaryButton: {
+    minHeight: 44,
     backgroundColor: '#ffffff',
-    borderWidth: 1.2,
-    borderColor: '#0056A2',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
     borderRadius: 12,
-    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
   },
-  saveDraftButtonText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#0056A2',
-  },
-  draftHintRow: {
-    flexDirection: 'row',
+  secondaryButtonText: { fontSize: 13.5, fontWeight: '700', color: '#334155' },
+  emptyCard: {
+    backgroundColor: '#ffffff',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    padding: 24,
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    paddingTop: 2,
+    gap: 8,
   },
-  draftHintText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#15803d',
-  },
+  emptyTitle: { fontSize: 15.5, fontWeight: '800', color: '#0f172a' },
+  emptySubtitle: { fontSize: 12.5, color: '#64748b', textAlign: 'center', lineHeight: 18 },
   bottomTabBar: {
-    height: 56,
+    flexDirection: 'row',
     backgroundColor: '#ffffff',
     borderTopWidth: 1,
     borderTopColor: '#e2e8f0',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
+    paddingVertical: 8,
   },
-  tabItem: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 6,
-    gap: 2,
-  },
-  tabLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#64748b',
-  },
-  tabLabelActive: {
-    color: '#0056A2',
-    fontWeight: '700',
-  },
+  tabItem: { flex: 1, alignItems: 'center', gap: 3 },
+  tabLabel: { fontSize: 10.5, fontWeight: '600', color: '#64748b' },
+  tabLabelActive: { color: '#0056A2', fontWeight: '700' },
 });
+
+export default AccessLevelScreen;

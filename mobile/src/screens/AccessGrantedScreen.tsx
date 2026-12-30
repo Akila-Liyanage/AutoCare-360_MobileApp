@@ -1,21 +1,37 @@
-import React, { useMemo } from 'react';
+import React, { useState } from 'react';
 import {
+  ActivityIndicator,
+  Image,
+  ScrollView,
+  Share,
   StyleSheet,
   Text,
-  View,
   TouchableOpacity,
-  ScrollView,
-  Image,
-  Share,
+  View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { AccessLevelStep1Data } from './AccessLevelScreen';
-import { SelectedRecordsStep2Data } from './SelectedRecordsScreen';
+import { sharingService } from '../services/sharing.service';
+import {
+  formatShortDate,
+  formatVehicleRefLabel,
+  ShareLink,
+} from '../types/domain.types';
+import {
+  formatAllowedSectionsSummary,
+  formatPermissionLevelLabel,
+  formatShareAccessId,
+  mapShareApiErrorMessage,
+  resolveEffectiveShareStatus,
+} from '../utils/sharing';
+import { InlineNotice, NotificationBellButton } from '../components/ui';
 
 export interface AccessGrantedScreenProps {
-  step1Data?: AccessLevelStep1Data | null;
-  step2Data?: SelectedRecordsStep2Data | null;
+  shareLink?: ShareLink | null;
+  rawToken?: string | null;
+  vehicleLabelFallback?: string;
+  unreadNotificationsCount?: number;
+  onLinkUpdated?: (updated: ShareLink) => void;
   onBackPress?: () => void;
   onDonePress?: () => void;
   onViewDetailsPress?: () => void;
@@ -27,14 +43,14 @@ export interface AccessGrantedScreenProps {
   onHealthPress?: () => void;
 }
 
-const LOCAL_PERMISSION_REFERENCE = 'AC360-ACCESS-0926';
-
 export const AccessGrantedScreen: React.FC<AccessGrantedScreenProps> = ({
-  step1Data,
-  step2Data,
+  shareLink: initialShareLink,
+  rawToken,
+  vehicleLabelFallback,
+  unreadNotificationsCount = 0,
+  onLinkUpdated,
   onBackPress,
   onDonePress,
-  onViewDetailsPress,
   onNotificationsPress,
   onMenuPress,
   onHomePress,
@@ -42,76 +58,71 @@ export const AccessGrantedScreen: React.FC<AccessGrantedScreenProps> = ({
   onSharingPress,
   onHealthPress,
 }) => {
-  const recipientName =
-    step1Data?.recipientName || 'N. Fernando · Ceylinco Insurance';
-  const recipientEmail = step1Data?.recipientEmail || 'inspection@ceylinco.lk';
-  const vehicle = step1Data?.vehicle || 'WP ABC-1234 · Toyota Aqua';
-  const accessLevelLabel =
-    step1Data?.accessLevel === 'review' ? 'Review' : 'View only';
+  const [link, setLink] = useState<ShareLink | null>(initialShareLink ?? null);
+  const [revoking, setRevoking] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
-  const selectedCategoryLabels = useMemo(() => {
-    const data: SelectedRecordsStep2Data = step2Data ?? {
-      serviceHistory: true,
-      maintenanceRecords: true,
-      emissionsReports: true,
-      ownershipRecords: false,
-      expenseRecords: false,
-      notes: '',
-    };
-    const labels: string[] = [];
-    if (data.serviceHistory) labels.push('Service history');
-    if (data.maintenanceRecords) labels.push('Maintenance records');
-    if (data.emissionsReports) labels.push('Emissions reports');
-    if (data.ownershipRecords) labels.push('Ownership records');
-    if (data.expenseRecords) labels.push('Expense records');
-    return labels;
-  }, [step2Data]);
+  const effectiveStatus = resolveEffectiveShareStatus(link);
+  const isRevoked = effectiveStatus === 'revoked';
+  const isExpired = effectiveStatus === 'expired';
+  const isActive = effectiveStatus === 'active';
 
-  const savedNote = step2Data?.notes?.trim() || '';
+  const webShareUrlResult = rawToken
+    ? sharingService.resolvePublicShareUrl(rawToken)
+    : { url: null, error: null };
+  const shareUrl = webShareUrlResult.url;
+  const webUrlConfigError =
+    rawToken && isActive && !shareUrl ? webShareUrlResult.error : null;
 
-  const handleShareAccessSummary = async () => {
+  const accessId = formatShareAccessId(link?._id);
+  const vehicleText = link
+    ? formatVehicleRefLabel(link.vehicleId, vehicleLabelFallback || 'Registered vehicle')
+    : vehicleLabelFallback || 'Not available';
+
+  const handleShareAccess = async () => {
+    if (!link) return;
     try {
-      const recordsText =
-        selectedCategoryLabels.length > 0
-          ? selectedCategoryLabels.join(', ')
-          : 'Selected vehicle records';
-      await Share.share({
-        message: [
-          'AutoCare 360 access summary',
-          `Recipient: ${recipientName}`,
-          `Vehicle: ${vehicle}`,
-          `Access level: ${accessLevelLabel}`,
-          `Records: ${recordsText}`,
-        ].join('\n'),
-      });
+      const lines = [
+        'AutoCare 360 Protected Access Permission',
+        `Access ID: ${accessId}`,
+        `Vehicle: ${vehicleText}`,
+        `Permission: ${formatPermissionLevelLabel(link.permissionLevel)}`,
+        `Expires: ${formatShortDate(link.expiresAt)}`,
+      ];
+      if (shareUrl) {
+        lines.push(`Secure Link: ${shareUrl}`);
+      }
+      await Share.share({ message: lines.join('\n') });
     } catch {
-      // Safe no-op if native share sheet is dismissed or unavailable
+      // Safe no-op if native share sheet dismissed
     }
   };
 
-  const recipientRows: Array<{ label: string; value: string; accent?: boolean }> =
-    [
-      { label: 'Name / entity', value: recipientName },
-      { label: 'Email', value: recipientEmail },
-      { label: 'Vehicle', value: vehicle },
-      { label: 'Access level', value: accessLevelLabel, accent: true },
-    ];
-
-  const permissionStatusRows: Array<{
-    label: string;
-    value: string;
-    success?: boolean;
-  }> = [
-    { label: 'Status', value: 'Prepared locally', success: true },
-    { label: 'Access level', value: accessLevelLabel },
-    { label: 'Record scope', value: 'Selected records only' },
-    { label: 'Recipient', value: 'Named recipient' },
-    { label: 'Protection', value: 'Protected access', success: true },
-  ];
+  const handleRevoke = async () => {
+    if (!link || revoking || !isActive) return;
+    setRevoking(true);
+    setErrorMsg(null);
+    setStatusNotice(null);
+    try {
+      const updated = await sharingService.revokeShareLink(link._id);
+      setLink(updated);
+      onLinkUpdated?.(updated);
+      setStatusNotice('Access permission revoked on AutoCare 360.');
+    } catch (err) {
+      setErrorMsg(
+        mapShareApiErrorMessage(
+          err,
+          'Unable to revoke access permission right now.'
+        )
+      );
+    } finally {
+      setRevoking(false);
+    }
+  };
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* 1. HEADER */}
       <View style={styles.headerBar}>
         <Image
           source={require('../../assets/autocare-logo.png')}
@@ -120,18 +131,11 @@ export const AccessGrantedScreen: React.FC<AccessGrantedScreenProps> = ({
           accessible
           accessibilityLabel="AutoCare 360 Logo"
         />
-
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
-            onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
-          </TouchableOpacity>
-
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
+            onPress={onNotificationsPress}
+          />
           <TouchableOpacity
             style={styles.headerIconButton}
             onPress={() => onMenuPress?.()}
@@ -143,18 +147,15 @@ export const AccessGrantedScreen: React.FC<AccessGrantedScreenProps> = ({
         </View>
       </View>
 
-      {/* SCROLLABLE BODY */}
       <ScrollView
         style={styles.scrollView}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* 2. BACK + PAGE INTRO */}
         <TouchableOpacity
           style={styles.backButton}
           onPress={() => onBackPress?.()}
           activeOpacity={0.7}
-          accessibilityLabel="Back to Review Permission"
         >
           <Ionicons name="chevron-back" size={18} color="#0056A2" />
           <Text style={styles.backButtonText}>Back</Text>
@@ -162,244 +163,189 @@ export const AccessGrantedScreen: React.FC<AccessGrantedScreenProps> = ({
 
         <View style={styles.pageIntro}>
           <Text style={styles.eyebrow}>BR-6 · ACCESS PERMISSIONS</Text>
-          <Text style={styles.pageTitle}>Access granted</Text>
+          <Text style={styles.pageTitle}>
+            {isRevoked ? 'Access revoked' : isExpired ? 'Access expired' : 'Access granted'}
+          </Text>
           <Text style={styles.pageSubtitle}>
-            Protected access has been prepared for this recipient.
+            {isActive
+              ? 'Server-enforced access permission has been created and persisted.'
+              : 'This permission is no longer active and cannot expose vehicle records.'}
           </Text>
         </View>
 
-        {/* 3. PROMINENT SUCCESS HERO CARD */}
-        <View style={styles.successHeroCard}>
-          <View style={styles.heroIconHalo}>
-            <View style={styles.heroIconCircle}>
-              <Ionicons name="shield-checkmark" size={28} color="#ffffff" />
-            </View>
-          </View>
+        {errorMsg ? (
+          <InlineNotice
+            tone="error"
+            message={errorMsg}
+            onDismiss={() => setErrorMsg(null)}
+          />
+        ) : null}
 
-          <View style={styles.protectedBadge}>
-            <Ionicons name="checkmark-circle" size={13} color="#15803d" />
-            <Text style={styles.protectedBadgeText}>Protected access</Text>
-          </View>
+        {webUrlConfigError ? (
+          <InlineNotice tone="warning" message={webUrlConfigError} />
+        ) : null}
 
-          <Text style={styles.heroTitle}>Access prepared</Text>
-          <Text style={styles.heroHelper}>
-            This frontend session is ready with the selected permission settings.
-          </Text>
+        {statusNotice ? (
+          <InlineNotice
+            tone="success"
+            message={statusNotice}
+            onDismiss={() => setStatusNotice(null)}
+          />
+        ) : null}
 
-          <View style={styles.localNoticePill}>
-            <Ionicons
-              name="information-circle-outline"
-              size={14}
-              color="#475569"
-            />
-            <Text style={styles.localNoticeText}>
-              Backend permission has not been created.
+        {!link ? (
+          <View style={styles.card}>
+            <Text style={styles.emptyTitle}>No persisted permission found</Text>
+            <Text style={styles.emptySubtitle}>
+              Return to Secure Sharing Hub to create or view active access permissions.
             </Text>
+            <TouchableOpacity
+              style={styles.primaryButton}
+              onPress={() => onDonePress?.()}
+            >
+              <Text style={styles.primaryButtonText}>Go to Sharing Hub</Text>
+            </TouchableOpacity>
           </View>
-        </View>
-
-        {/* 4. RECIPIENT SUMMARY CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardIconBox}>
-              <Ionicons name="person-outline" size={17} color="#0056A2" />
-            </View>
-            <Text style={styles.cardTitle}>Recipient</Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.detailsList}>
-            {recipientRows.map((row) => (
-              <View key={row.label} style={styles.detailRow}>
-                <Text style={styles.detailLabel}>{row.label}</Text>
-                <Text
-                  style={[
-                    styles.detailValue,
-                    row.accent ? styles.detailAccentValue : null,
-                  ]}
-                >
-                  {row.value}
-                </Text>
-              </View>
-            ))}
-          </View>
-        </View>
-
-        {/* 5. SHARED RECORDS SUMMARY CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderSpread}>
-            <View style={styles.cardHeaderRow}>
-              <View style={styles.cardIconBox}>
+        ) : (
+          <>
+            <View
+              style={[
+                styles.heroCard,
+                isRevoked || isExpired ? styles.heroCardDanger : null,
+              ]}
+            >
+              <View
+                style={[
+                  styles.heroIconCircle,
+                  isRevoked || isExpired ? { backgroundColor: '#dc2626' } : null,
+                ]}
+              >
                 <Ionicons
-                  name="folder-open-outline"
-                  size={17}
-                  color="#0056A2"
+                  name={isRevoked || isExpired ? 'close-circle' : 'shield-checkmark'}
+                  size={28}
+                  color="#ffffff"
                 />
               </View>
-              <Text style={styles.cardTitle}>Shared records</Text>
-            </View>
-
-            <View style={styles.countPill}>
-              <Text style={styles.countPillText}>
-                {selectedCategoryLabels.length}{' '}
-                {selectedCategoryLabels.length === 1
-                  ? 'record category'
-                  : 'record categories'}
+              <View
+                style={[
+                  styles.statusBadge,
+                  isRevoked || isExpired ? styles.statusBadgeDanger : null,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.statusBadgeText,
+                    isRevoked || isExpired ? { color: '#dc2626' } : null,
+                  ]}
+                >
+                  {effectiveStatus.toUpperCase()}
+                </Text>
+              </View>
+              <Text style={styles.heroTitle}>{accessId}</Text>
+              <Text style={styles.heroHelper}>
+                Expires {formatShortDate(link.expiresAt)} · Views: {link.viewCount}
               </Text>
             </View>
-          </View>
 
-          <View style={styles.divider} />
-
-          <View style={styles.chipsWrap}>
-            {selectedCategoryLabels.map((label) => (
-              <View key={label} style={styles.selectedChip}>
-                <Ionicons name="checkmark-circle" size={13} color="#15803d" />
-                <Text style={styles.selectedChipText}>{label}</Text>
-              </View>
-            ))}
-          </View>
-
-          {savedNote ? (
-            <View style={styles.noteBlock}>
-              <Text style={styles.noteBlockLabel}>Access note</Text>
-              <Text style={styles.noteBlockValue}>{savedNote}</Text>
-            </View>
-          ) : null}
-        </View>
-
-        {/* 6. PERMISSION STATUS CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderSpread}>
-            <View style={styles.cardHeaderRow}>
-              <View style={styles.cardIconBoxSuccess}>
-                <Ionicons
-                  name="shield-checkmark-outline"
-                  size={17}
-                  color="#15803d"
-                />
-              </View>
-              <Text style={styles.cardTitle}>Permission status</Text>
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Permission details</Text>
+              <View style={styles.divider} />
+              {[
+                { label: 'Access ID', value: accessId },
+                { label: 'Status', value: effectiveStatus.toUpperCase() },
+                { label: 'Vehicle', value: vehicleText },
+                { label: 'Recipient', value: link.recipientName || 'Not specified' },
+                { label: 'Email', value: link.recipientEmail || 'Not specified' },
+                {
+                  label: 'Permission tier',
+                  value: formatPermissionLevelLabel(link.permissionLevel),
+                },
+                {
+                  label: 'Allowed sections',
+                  value: formatAllowedSectionsSummary(
+                    link.permissionLevel,
+                    link.allowedSections
+                  ),
+                },
+                { label: 'Expires on', value: formatShortDate(link.expiresAt) },
+                ...(link.revokedAt
+                  ? [{ label: 'Revoked on', value: formatShortDate(link.revokedAt) }]
+                  : []),
+              ].map((row) => (
+                <View key={row.label} style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>{row.label}</Text>
+                  <Text style={styles.detailValue}>{row.value}</Text>
+                </View>
+              ))}
             </View>
 
-            <View style={styles.statusPill}>
-              <View style={styles.statusDot} />
-              <Text style={styles.statusPillText}>Prepared locally</Text>
-            </View>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.detailsList}>
-            {permissionStatusRows.map((row) => (
-              <View key={row.label} style={styles.detailRow}>
-                <Text style={styles.detailLabel}>{row.label}</Text>
-                <Text
-                  style={[
-                    styles.detailValue,
-                    row.success ? styles.detailSuccessValue : null,
-                  ]}
-                >
-                  {row.value}
+            {shareUrl && isActive ? (
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>One-time secure access URL</Text>
+                <Text style={styles.tokenHint}>
+                  For security, the raw token is returned by the backend only once at creation.
                 </Text>
+                <View style={styles.urlBox}>
+                  <Text style={styles.urlText} selectable>
+                    {shareUrl}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.secondaryButton}
+                  onPress={handleShareAccess}
+                  activeOpacity={0.8}
+                >
+                  <Ionicons name="share-outline" size={16} color="#0056A2" />
+                  <Text style={styles.secondaryButtonText}>Share access link</Text>
+                </TouchableOpacity>
               </View>
-            ))}
-          </View>
-        </View>
+            ) : null}
 
-        {/* 7. COMPACT LOCAL REFERENCE SECTION */}
-        <View style={styles.referenceCard}>
-          <View style={styles.referenceTopRow}>
-            <Text style={styles.referenceLabel}>Permission reference</Text>
-            <View style={styles.localRefBadge}>
-              <Text style={styles.localRefBadgeText}>Local reference</Text>
+            <View style={styles.actionsCol}>
+              {isActive ? (
+                <TouchableOpacity
+                  style={[styles.dangerButton, revoking ? { opacity: 0.65 } : null]}
+                  onPress={handleRevoke}
+                  disabled={revoking}
+                  activeOpacity={0.85}
+                >
+                  {revoking ? (
+                    <ActivityIndicator size="small" color="#dc2626" />
+                  ) : (
+                    <>
+                      <Ionicons name="ban-outline" size={16} color="#dc2626" />
+                      <Text style={styles.dangerButtonText}>Revoke access</Text>
+                    </>
+                  )}
+                </TouchableOpacity>
+              ) : null}
+
+              <TouchableOpacity
+                style={styles.primaryButton}
+                onPress={() => onDonePress?.()}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.primaryButtonText}>Done</Text>
+              </TouchableOpacity>
             </View>
-          </View>
-
-          <View style={styles.referenceCodeRow}>
-            <Ionicons name="document-text-outline" size={15} color="#0056A2" />
-            <Text style={styles.referenceCodeText}>
-              {LOCAL_PERMISSION_REFERENCE}
-            </Text>
-          </View>
-
-          <Text style={styles.referenceHelper}>
-            Frontend display identifier only.
-          </Text>
-        </View>
-
-        {/* 8. ACTION BUTTONS */}
-        <View style={styles.actionsSection}>
-          <TouchableOpacity
-            style={styles.primaryButton}
-            onPress={() => onDonePress?.()}
-            activeOpacity={0.85}
-          >
-            <Ionicons name="checkmark-circle-outline" size={18} color="#ffffff" />
-            <Text style={styles.primaryButtonText}>Done</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.secondaryButton}
-            onPress={() => onViewDetailsPress?.()}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="eye-outline" size={17} color="#0056A2" />
-            <Text style={styles.secondaryButtonText}>
-              View permission details
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.shareButton}
-            onPress={handleShareAccessSummary}
-            activeOpacity={0.75}
-          >
-            <Ionicons name="share-outline" size={16} color="#334155" />
-            <Text style={styles.shareButtonText}>Share access summary</Text>
-          </TouchableOpacity>
-        </View>
+          </>
+        )}
       </ScrollView>
 
-      {/* 9. OWNER SHARING / HEALTH SUBMODULE BOTTOM NAV (SHARING ACTIVE) */}
       <View style={styles.bottomTabBar}>
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onHomePress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Home"
-        >
+        <TouchableOpacity style={styles.tabItem} onPress={() => onHomePress?.()}>
           <Ionicons name="home-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Home</Text>
         </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onVehiclesPress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Vehicles"
-        >
+        <TouchableOpacity style={styles.tabItem} onPress={() => onVehiclesPress?.()}>
           <Ionicons name="car-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Vehicles</Text>
         </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onSharingPress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Sharing"
-        >
+        <TouchableOpacity style={styles.tabItem} onPress={() => onSharingPress?.()}>
           <Ionicons name="share-social" size={20} color="#0056A2" />
           <Text style={[styles.tabLabel, styles.tabLabelActive]}>Sharing</Text>
         </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.tabItem}
-          onPress={() => onHealthPress?.()}
-          activeOpacity={0.7}
-          accessibilityLabel="Health"
-        >
+        <TouchableOpacity style={styles.tabItem} onPress={() => onHealthPress?.()}>
           <Ionicons name="pulse-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Health</Text>
         </TouchableOpacity>
@@ -409,10 +355,7 @@ export const AccessGrantedScreen: React.FC<AccessGrantedScreenProps> = ({
 };
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: '#ffffff',
-  },
+  safeArea: { flex: 1, backgroundColor: '#f8fafc' },
   headerBar: {
     height: 58,
     backgroundColor: '#ffffff',
@@ -423,442 +366,121 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
   },
-  headerLogo: {
-    width: 142,
-    height: 36,
+  headerLogo: { height: 36, width: 152 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  headerIconButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 10,
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  headerActions: {
-    flexDirection: 'row',
+  scrollView: { flex: 1 },
+  scrollContent: { padding: 16, paddingBottom: 28, gap: 12 },
+  backButton: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start' },
+  backButtonText: { fontSize: 13.5, fontWeight: '700', color: '#0056A2' },
+  pageIntro: { gap: 4 },
+  eyebrow: { fontSize: 10.5, fontWeight: '800', color: '#0056A2', letterSpacing: 0.8 },
+  pageTitle: { fontSize: 22, fontWeight: '800', color: '#0f172a' },
+  pageSubtitle: { fontSize: 12.5, color: '#64748b', lineHeight: 18 },
+  heroCard: {
+    backgroundColor: '#f0fdf4',
+    borderWidth: 1,
+    borderColor: '#bbf7d0',
+    borderRadius: 16,
+    padding: 20,
     alignItems: 'center',
     gap: 8,
   },
-  headerIconButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-    position: 'relative',
-  },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 7,
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: '#ef4444',
-    borderWidth: 1.5,
-    borderColor: '#ffffff',
-  },
-  scrollView: {
-    flex: 1,
-    backgroundColor: '#f4f7fb',
-  },
-  scrollContent: {
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 28,
-    gap: 14,
-  },
-  backButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 3,
-    paddingVertical: 4,
-    paddingRight: 8,
-  },
-  backButtonText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#0056A2',
-  },
-  pageIntro: {
-    gap: 4,
-  },
-  eyebrow: {
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 0.9,
-    color: '#0056A2',
-  },
-  pageTitle: {
-    fontSize: 23,
-    fontWeight: '800',
-    color: '#0f172a',
-    letterSpacing: -0.3,
-  },
-  pageSubtitle: {
-    fontSize: 13.5,
-    color: '#475569',
-    lineHeight: 19,
-  },
-  successHeroCard: {
-    backgroundColor: '#f0fdf4',
-    borderRadius: 16,
-    paddingVertical: 20,
-    paddingHorizontal: 16,
-    borderWidth: 1,
-    borderColor: '#bbf7d0',
-    alignItems: 'center',
-    shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 8,
-    elevation: 2,
-  },
-  heroIconHalo: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    backgroundColor: '#dcfce7',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 12,
-  },
+  heroCardDanger: { backgroundColor: '#fef2f2', borderColor: '#fecaca' },
   heroIconCircle: {
     width: 54,
     height: 54,
     borderRadius: 27,
-    backgroundColor: '#15803d',
+    backgroundColor: '#16a34a',
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#15803d',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.22,
-    shadowRadius: 6,
-    elevation: 3,
   },
-  protectedBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: '#bbf7d0',
+  statusBadge: {
+    backgroundColor: '#dcfce7',
+    paddingHorizontal: 10,
+    paddingVertical: 3,
     borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    marginBottom: 10,
   },
-  protectedBadgeText: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: '#15803d',
-  },
-  heroTitle: {
-    fontSize: 19,
-    fontWeight: '800',
-    color: '#0f172a',
-    letterSpacing: -0.2,
-    marginBottom: 5,
-  },
-  heroHelper: {
-    fontSize: 13,
-    color: '#334155',
-    textAlign: 'center',
-    lineHeight: 18.5,
-    marginBottom: 12,
-  },
-  localNoticePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#ffffff',
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-  },
-  localNoticeText: {
-    fontSize: 12,
-    fontWeight: '500',
-    color: '#475569',
-  },
+  statusBadgeDanger: { backgroundColor: '#fee2e2' },
+  statusBadgeText: { fontSize: 11, fontWeight: '800', color: '#15803d', letterSpacing: 0.6 },
+  heroTitle: { fontSize: 18, fontWeight: '800', color: '#0f172a' },
+  heroHelper: { fontSize: 12.5, color: '#475569' },
   card: {
     backgroundColor: '#ffffff',
-    borderRadius: 16,
-    padding: 15,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
-    elevation: 1,
-  },
-  cardHeaderSpread: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  cardHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 9,
-  },
-  cardIconBox: {
-    width: 32,
-    height: 32,
-    borderRadius: 9,
-    backgroundColor: '#e6f0f9',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  cardIconBoxSuccess: {
-    width: 32,
-    height: 32,
-    borderRadius: 9,
-    backgroundColor: '#dcfce7',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  cardTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: '#0f172a',
-  },
-  divider: {
-    height: 1,
-    backgroundColor: '#f1f5f9',
-    marginVertical: 12,
-  },
-  detailsList: {
-    gap: 10,
-  },
-  detailRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    gap: 12,
-  },
-  detailLabel: {
-    fontSize: 12.5,
-    color: '#64748b',
-    fontWeight: '500',
-    flexShrink: 0,
-  },
-  detailValue: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#0f172a',
-    textAlign: 'right',
-    flex: 1,
-  },
-  detailAccentValue: {
-    color: '#0056A2',
-    fontWeight: '700',
-  },
-  detailSuccessValue: {
-    color: '#15803d',
-    fontWeight: '700',
-  },
-  countPill: {
-    backgroundColor: '#f1f5f9',
-    borderRadius: 999,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-  },
-  countPillText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: '#334155',
-  },
-  chipsWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  selectedChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: '#f0fdf4',
-    borderWidth: 1,
-    borderColor: '#bbf7d0',
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-  },
-  selectedChipText: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: '#166534',
-  },
-  noteBlock: {
-    marginTop: 12,
-    backgroundColor: '#f8fafc',
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    padding: 11,
-    gap: 3,
-  },
-  noteBlockLabel: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: '#475569',
-  },
-  noteBlockValue: {
-    fontSize: 13,
-    color: '#0f172a',
-    lineHeight: 18.5,
-  },
-  statusPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: '#f0fdf4',
-    borderWidth: 1,
-    borderColor: '#bbf7d0',
-    borderRadius: 999,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-  },
-  statusDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: '#16a34a',
-  },
-  statusPillText: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: '#15803d',
-  },
-  referenceCard: {
-    backgroundColor: '#ffffff',
     borderRadius: 14,
-    padding: 14,
     borderWidth: 1,
     borderColor: '#e2e8f0',
-    gap: 7,
+    padding: 15,
+    gap: 10,
   },
-  referenceTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  referenceLabel: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#0f172a',
-  },
-  localRefBadge: {
-    backgroundColor: '#f1f5f9',
-    borderRadius: 999,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-  },
-  localRefBadgeText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#475569',
-  },
-  referenceCodeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
+  cardTitle: { fontSize: 15, fontWeight: '800', color: '#0f172a' },
+  divider: { height: 1, backgroundColor: '#f1f5f9' },
+  detailRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 10 },
+  detailLabel: { fontSize: 12.5, color: '#64748b', fontWeight: '500' },
+  detailValue: { flex: 1, textAlign: 'right', fontSize: 12.5, fontWeight: '700', color: '#0f172a' },
+  tokenHint: { fontSize: 11.5, color: '#64748b', lineHeight: 16 },
+  urlBox: {
     backgroundColor: '#f8fafc',
     borderWidth: 1,
-    borderColor: '#e2e8f0',
+    borderColor: '#cbd5e1',
     borderRadius: 10,
-    paddingHorizontal: 11,
-    paddingVertical: 9,
+    padding: 10,
   },
-  referenceCodeText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#0056A2',
-    letterSpacing: 0.6,
-  },
-  referenceHelper: {
-    fontSize: 11.5,
-    color: '#64748b',
-  },
-  actionsSection: {
-    gap: 10,
-    marginTop: 2,
-  },
+  urlText: { fontSize: 11.5, color: '#0f172a', fontFamily: 'monospace' },
+  actionsCol: { gap: 10 },
   primaryButton: {
-    height: 48,
-    borderRadius: 12,
+    minHeight: 46,
     backgroundColor: '#0056A2',
-    flexDirection: 'row',
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 7,
-    shadowColor: '#0056A2',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.18,
-    shadowRadius: 6,
-    elevation: 2,
   },
-  primaryButtonText: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: '#ffffff',
-  },
+  primaryButtonText: { fontSize: 14, fontWeight: '700', color: '#ffffff' },
   secondaryButton: {
-    height: 46,
-    borderRadius: 12,
-    backgroundColor: '#ffffff',
+    minHeight: 42,
+    backgroundColor: '#ebf5ff',
     borderWidth: 1,
     borderColor: '#bfdbfe',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 7,
-  },
-  secondaryButtonText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#0056A2',
-  },
-  shareButton: {
-    height: 42,
-    borderRadius: 12,
-    backgroundColor: '#f8fafc',
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
+    borderRadius: 10,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
   },
-  shareButtonText: {
-    fontSize: 13.5,
-    fontWeight: '600',
-    color: '#334155',
+  secondaryButtonText: { fontSize: 13, fontWeight: '700', color: '#0056A2' },
+  dangerButton: {
+    minHeight: 44,
+    backgroundColor: '#fef2f2',
+    borderWidth: 1,
+    borderColor: '#fecaca',
+    borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
   },
+  dangerButtonText: { fontSize: 13.5, fontWeight: '700', color: '#dc2626' },
+  emptyTitle: { fontSize: 15, fontWeight: '800', color: '#0f172a' },
+  emptySubtitle: { fontSize: 12.5, color: '#64748b', lineHeight: 18 },
   bottomTabBar: {
-    height: 62,
+    flexDirection: 'row',
     backgroundColor: '#ffffff',
     borderTopWidth: 1,
     borderTopColor: '#e2e8f0',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
-    paddingBottom: 4,
+    paddingVertical: 8,
   },
-  tabItem: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 3,
-    paddingVertical: 6,
-  },
-  tabLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#64748b',
-  },
-  tabLabelActive: {
-    color: '#0056A2',
-    fontWeight: '700',
-  },
+  tabItem: { flex: 1, alignItems: 'center', gap: 3 },
+  tabLabel: { fontSize: 10.5, fontWeight: '600', color: '#64748b' },
+  tabLabelActive: { color: '#0056A2', fontWeight: '700' },
 });
+
+export default AccessGrantedScreen;
