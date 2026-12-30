@@ -245,7 +245,7 @@ export const GarageServiceRecordDetailScreen: React.FC<
 
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <ScrollView
           style={styles.scrollView}
@@ -480,8 +480,8 @@ const styles = StyleSheet.create({
   headerLogo: { height: 36, width: 152 },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,

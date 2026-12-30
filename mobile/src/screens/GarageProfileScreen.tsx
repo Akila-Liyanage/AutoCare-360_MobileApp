@@ -19,6 +19,7 @@ import { AuthUser } from '../types/auth.types';
 import { garageService } from '../services/garage.service';
 import { ApiError } from '../types/api.types';
 import { GarageProfile } from '../types/domain.types';
+import { NotificationBellButton } from '../components/ui';
 
 export type GarageProfileData = {
   garageId?: string;
@@ -121,9 +122,11 @@ const mergeBackendProfile = (
 
 export interface GarageProfileScreenProps {
   profile?: GarageProfileData;
+  unreadNotificationsCount?: number;
   onSaveProfile?: (updated: GarageProfileData) => void;
   onBackPress?: () => void;
   onNotificationsPress?: () => void;
+  onNotificationSettingsPress?: () => void;
   onMenuPress?: () => void;
   onViewVehicleRecordsPress?: () => void;
   onAddServiceEntryPress?: () => void;
@@ -136,9 +139,11 @@ export interface GarageProfileScreenProps {
 
 export const GarageProfileScreen: React.FC<GarageProfileScreenProps> = ({
   profile: initialProfile = DEFAULT_GARAGE_PROFILE,
+  unreadNotificationsCount = 0,
   onSaveProfile,
   onBackPress,
   onNotificationsPress,
+  onNotificationSettingsPress,
   onMenuPress,
   onViewVehicleRecordsPress,
   onAddServiceEntryPress,
@@ -249,12 +254,10 @@ export const GarageProfileScreen: React.FC<GarageProfileScreenProps> = ({
           accessibilityLabel="AutoCare 360 Logo"
         />
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
-            onPress={() => onNotificationsPress?.()}
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-          </TouchableOpacity>
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
+            onPress={onNotificationsPress}
+          />
           <TouchableOpacity
             style={styles.headerIconButton}
             onPress={() => onMenuPress?.()}
@@ -266,7 +269,7 @@ export const GarageProfileScreen: React.FC<GarageProfileScreenProps> = ({
 
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <ScrollView
           style={styles.scrollView}
@@ -449,6 +452,17 @@ export const GarageProfileScreen: React.FC<GarageProfileScreenProps> = ({
               <Ionicons name="construct-outline" size={16} color="#0056A2" />
               <Text style={styles.outlineBtnText}>Add Service Entry</Text>
             </TouchableOpacity>
+            {onNotificationSettingsPress ? (
+              <TouchableOpacity
+                style={styles.outlineBtn}
+                onPress={onNotificationSettingsPress}
+              >
+                <Ionicons name="notifications-outline" size={16} color="#0056A2" />
+                <Text style={styles.outlineBtnText}>
+                  Notification &amp; Email Settings
+                </Text>
+              </TouchableOpacity>
+            ) : null}
             <TouchableOpacity
               style={styles.logoutBtn}
               onPress={() => onLogoutPress?.()}
@@ -497,8 +511,8 @@ const styles = StyleSheet.create({
   headerLogo: { height: 36, width: 152 },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,

@@ -3,6 +3,7 @@ import {
   CreateGarageExpensePayload,
   CreateGarageInvoicePayload,
   CreateGarageQuotationPayload,
+  GarageAuditLog,
   GarageCustomerVehicle,
   GarageCustomerVehiclesResult,
   GarageDashboardStats,
@@ -11,6 +12,7 @@ import {
   GarageInvoice,
   GarageProfile,
   GarageQuotation,
+  GarageShareLink,
   QuotationStatus,
   ServiceImportToken,
   ServiceRecord,
@@ -160,5 +162,26 @@ export const garageService = {
       ApiEnvelope<{ documents: GarageDocumentSummary[] }>
     >('/api/garage/documents');
     return Array.isArray(res?.data?.documents) ? res.data.documents : [];
+  },
+
+  async getShareLinks(): Promise<GarageShareLink[]> {
+    const res = await apiClient.get<
+      ApiEnvelope<{ shareLinks: GarageShareLink[] }>
+    >('/api/garage/share-links');
+    return Array.isArray(res?.data?.shareLinks) ? res.data.shareLinks : [];
+  },
+
+  async revokeShareLink(shareLinkId: string): Promise<GarageShareLink> {
+    const res = await apiClient.patch<
+      ApiEnvelope<{ shareLink: GarageShareLink }>
+    >(`/api/garage/share-links/${encodeURIComponent(shareLinkId)}/revoke`, {});
+    return res.data.shareLink;
+  },
+
+  async getAuditLogs(): Promise<GarageAuditLog[]> {
+    const res = await apiClient.get<ApiEnvelope<{ logs: GarageAuditLog[] }>>(
+      '/api/garage/audit-logs'
+    );
+    return Array.isArray(res?.data?.logs) ? res.data.logs : [];
   },
 };

@@ -17,6 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import QRCode from 'react-native-qrcode-svg';
 import { InvoiceStep1Data } from './GenerateInvoiceStep1Screen';
+import { formatInvoicePaymentStatus } from './GarageInvoiceHistoryScreen';
 import { buildServiceImportQrPayload } from '../utils/qr';
 import { formatLkr, parseCostAmount } from './AddMaintenanceStep2Screen';
 import { garageService } from '../services/garage.service';
@@ -60,6 +61,7 @@ export interface GenerateInvoiceStep2ScreenProps {
   onMenuPress?: () => void;
   onPrepareInvoicePress?: (invoice: PreparedInvoice) => void;
   onSaveDraftPress?: (draft: InvoiceStep2Data) => void;
+  onViewInvoiceHistoryPress?: () => void;
   onGaragePress?: () => void;
   onVehiclesPress?: () => void;
   onJobsPress?: () => void;
@@ -87,6 +89,7 @@ export const GenerateInvoiceStep2Screen: React.FC<
   onMenuPress,
   onPrepareInvoicePress,
   onSaveDraftPress,
+  onViewInvoiceHistoryPress,
   onGaragePress,
   onVehiclesPress,
   onJobsPress,
@@ -351,7 +354,7 @@ export const GenerateInvoiceStep2Screen: React.FC<
 
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <ScrollView
           style={styles.scrollView}
@@ -407,8 +410,11 @@ export const GenerateInvoiceStep2Screen: React.FC<
                 </Text>
               </View>
               <Text style={styles.createdSub}>
-                Total: {formatLkr(createdInvoice.totalAmount)} · Status:{' '}
-                {createdInvoice.status || 'issued'}
+                Total: {formatLkr(createdInvoice.totalAmount)} · Payment:{' '}
+                {formatInvoicePaymentStatus(createdInvoice.paymentStatus).label} ·{' '}
+                {createdInvoice.serviceRecordId
+                  ? 'Linked / Imported'
+                  : 'Awaiting Owner Import'}
               </Text>
 
               {importToken ? (
@@ -692,9 +698,16 @@ export const GenerateInvoiceStep2Screen: React.FC<
               <View style={styles.cardIconBox}>
                 <Ionicons name="time-outline" size={17} color="#0056A2" />
               </View>
-              <Text style={styles.cardTitle}>
+              <Text style={[styles.cardTitle, { flex: 1 }]}>
                 Recent invoices ({invoices.length})
               </Text>
+              {onViewInvoiceHistoryPress ? (
+                <TouchableOpacity onPress={onViewInvoiceHistoryPress}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#0056A2' }}>
+                    View all
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
             <View style={styles.divider} />
 
@@ -719,7 +732,10 @@ export const GenerateInvoiceStep2Screen: React.FC<
                 <Text style={styles.stateText}>No invoices issued yet.</Text>
               </View>
             ) : (
-              invoices.slice(0, 10).map((inv) => (
+              invoices.slice(0, 10).map((inv) => {
+                const paymentTheme = formatInvoicePaymentStatus(inv.paymentStatus);
+                const isLinked = Boolean(inv.serviceRecordId);
+                return (
                 <View key={inv._id} style={styles.invoiceRowCard}>
                   <View style={styles.invoiceRowTop}>
                     <View style={{ flex: 1 }}>
@@ -732,10 +748,46 @@ export const GenerateInvoiceStep2Screen: React.FC<
                       {formatLkr(inv.totalAmount)}
                     </Text>
                   </View>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+                    <View
+                      style={{
+                        backgroundColor: paymentTheme.bg,
+                        borderColor: paymentTheme.border,
+                        borderWidth: 1,
+                        borderRadius: 999,
+                        paddingHorizontal: 8,
+                        paddingVertical: 2,
+                      }}
+                    >
+                      <Text style={{ fontSize: 10.5, fontWeight: '700', color: paymentTheme.text }}>
+                        {paymentTheme.label}
+                      </Text>
+                    </View>
+                    <View
+                      style={{
+                        backgroundColor: isLinked ? '#f0fdf4' : '#ebf5ff',
+                        borderColor: isLinked ? '#bbf7d0' : '#bfdbfe',
+                        borderWidth: 1,
+                        borderRadius: 999,
+                        paddingHorizontal: 8,
+                        paddingVertical: 2,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: '700',
+                          color: isLinked ? '#15803d' : '#0056A2',
+                        }}
+                      >
+                        {isLinked ? 'Linked / Imported' : 'Awaiting Import'}
+                      </Text>
+                    </View>
+                  </View>
                   <View style={styles.invoiceMetaRow}>
                     <Text style={styles.invoiceMetaText}>
                       {inv.serviceType || 'Workshop Service'} ·{' '}
-                      {inv.createdAt ? formatShortDate(inv.createdAt) : ''}
+                      {formatShortDate(inv.serviceDate || inv.issueDate || inv.createdAt)}
                     </Text>
                     <TouchableOpacity
                       style={styles.tokenMiniBtn}
@@ -748,12 +800,13 @@ export const GenerateInvoiceStep2Screen: React.FC<
                       <Text style={styles.tokenMiniBtnText}>
                         {generatingTokenForId === inv._id
                           ? 'Generating...'
-                          : 'Import Token'}
+                          : 'Import QR'}
                       </Text>
                     </TouchableOpacity>
                   </View>
                 </View>
-              ))
+                );
+              })
             )}
           </View>
         </ScrollView>
@@ -809,8 +862,8 @@ const styles = StyleSheet.create({
   headerLogo: { width: 132, height: 34 },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   headerIconButton: {
-    width: 38,
-    height: 38,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,

@@ -1,6 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Image,
   RefreshControl,
   ScrollView,
@@ -8,6 +7,7 @@ import {
   Text,
   TouchableOpacity,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -25,10 +25,18 @@ import {
   DocumentPreviewData,
   DocumentPreviewModal,
 } from '../components/DocumentPreviewModal';
+import {
+  getResponsiveColumns,
+  InlineNotice,
+  InlineRefreshBar,
+  NotificationBellButton,
+  SkeletonCardList,
+} from '../components/ui';
 
 export type GarageTab = 'garage' | 'vehicles' | 'jobs' | 'billing';
 
 export interface GarageOverviewScreenProps {
+  unreadNotificationsCount?: number;
   onNotificationsPress?: () => void;
   onMenuPress?: () => void;
   onViewProfilePress?: () => void;
@@ -38,7 +46,11 @@ export interface GarageOverviewScreenProps {
   onVehicleRecordsPress?: () => void;
   onQuotationPress?: () => void;
   onInvoicePress?: () => void;
+  onInvoiceHistoryPress?: () => void;
   onExpensesPress?: () => void;
+  onDocumentsPress?: () => void;
+  onSharingPress?: () => void;
+  onAuditLogsPress?: () => void;
   onGaragePress?: () => void;
   onVehiclesPress?: () => void;
   onJobsPress?: () => void;
@@ -46,6 +58,7 @@ export interface GarageOverviewScreenProps {
 }
 
 export const GarageOverviewScreen: React.FC<GarageOverviewScreenProps> = ({
+  unreadNotificationsCount = 0,
   onNotificationsPress,
   onMenuPress,
   onViewProfilePress,
@@ -55,22 +68,33 @@ export const GarageOverviewScreen: React.FC<GarageOverviewScreenProps> = ({
   onVehicleRecordsPress,
   onQuotationPress,
   onInvoicePress,
+  onInvoiceHistoryPress,
   onExpensesPress,
+  onDocumentsPress,
+  onSharingPress,
+  onAuditLogsPress,
   onGaragePress,
   onVehiclesPress,
   onJobsPress,
   onBillingPress,
 }) => {
+  const { width: windowWidth } = useWindowDimensions();
+  const isCompactWidth = getResponsiveColumns(windowWidth, 2) === 1;
   const [stats, setStats] = useState<GarageDashboardStats | null>(null);
   const [documents, setDocuments] = useState<GarageDocumentSummary[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState<boolean>(false);
+  const [isInitialLoading, setIsInitialLoading] = useState<boolean>(true);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [previewDoc, setPreviewDoc] = useState<DocumentPreviewData | null>(null);
+  const hasLoadedOnceRef = useRef<boolean>(false);
+  const inFlightRef = useRef<boolean>(false);
 
   const loadDashboard = useCallback(async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    if (isRefresh || hasLoadedOnceRef.current) setIsRefreshing(true);
+    else setIsInitialLoading(true);
     setErrorMsg(null);
     try {
       const [dashRes, docsRes] = await Promise.allSettled([
@@ -80,6 +104,8 @@ export const GarageOverviewScreen: React.FC<GarageOverviewScreenProps> = ({
 
       if (dashRes.status === 'fulfilled') {
         setStats(dashRes.value);
+        hasLoadedOnceRef.current = true;
+        setHasLoadedOnce(true);
       } else {
         const err = dashRes.reason;
         setErrorMsg(
@@ -93,8 +119,9 @@ export const GarageOverviewScreen: React.FC<GarageOverviewScreenProps> = ({
         setDocuments(docsRes.value.slice(0, 5));
       }
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      inFlightRef.current = false;
+      setIsInitialLoading(false);
+      setIsRefreshing(false);
     }
   }, []);
 
@@ -129,14 +156,10 @@ export const GarageOverviewScreen: React.FC<GarageOverviewScreenProps> = ({
           accessibilityLabel="AutoCare 360 Logo"
         />
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
-            onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-          </TouchableOpacity>
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
+            onPress={onNotificationsPress}
+          />
           <TouchableOpacity
             style={styles.headerIconButton}
             onPress={() => onMenuPress?.()}
@@ -154,7 +177,7 @@ export const GarageOverviewScreen: React.FC<GarageOverviewScreenProps> = ({
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
-            refreshing={refreshing}
+            refreshing={isRefreshing}
             onRefresh={() => loadDashboard(true)}
             tintColor="#0056A2"
           />
@@ -203,12 +226,24 @@ export const GarageOverviewScreen: React.FC<GarageOverviewScreenProps> = ({
           </View>
         </LinearGradient>
 
-        {loading ? (
-          <View style={styles.stateCard}>
-            <ActivityIndicator size="large" color="#0056A2" />
-            <Text style={styles.stateText}>Loading live garage dashboard...</Text>
+        {isRefreshing && hasLoadedOnce ? (
+          <InlineRefreshBar label="Updating dashboard..." />
+        ) : null}
+
+        {errorMsg && hasLoadedOnce ? (
+          <View style={{ marginBottom: 12 }}>
+            <InlineNotice
+              tone="error"
+              message={errorMsg}
+              actionLabel="Retry"
+              onAction={() => loadDashboard(true)}
+            />
           </View>
-        ) : errorMsg ? (
+        ) : null}
+
+        {isInitialLoading && !hasLoadedOnce ? (
+          <SkeletonCardList count={2} />
+        ) : errorMsg && !hasLoadedOnce ? (
           <View style={styles.stateCard}>
             <Ionicons name="alert-circle-outline" size={28} color="#dc2626" />
             <Text style={styles.stateTitle}>Could not load dashboard</Text>
@@ -225,9 +260,17 @@ export const GarageOverviewScreen: React.FC<GarageOverviewScreenProps> = ({
             {kpis.length > 0 ? (
               <View style={styles.kpiGrid}>
                 {kpis.map((kpi) => (
-                  <View key={kpi.id} style={styles.kpiCard}>
+                  <View
+                    key={kpi.id}
+                    style={[
+                      styles.kpiCard,
+                      isCompactWidth ? { width: '100%' } : null,
+                    ]}
+                  >
                     <Text style={styles.kpiLabel}>{kpi.label}</Text>
-                    <Text style={styles.kpiValue}>{kpi.value}</Text>
+                    <Text style={styles.kpiValue} numberOfLines={1} adjustsFontSizeToFit>
+                      {kpi.value}
+                    </Text>
                     {kpi.subtext ? (
                       <Text style={styles.kpiSubtext}>{kpi.subtext}</Text>
                     ) : null}
@@ -250,11 +293,47 @@ export const GarageOverviewScreen: React.FC<GarageOverviewScreenProps> = ({
                     icon: 'receipt-outline' as const,
                     onPress: onInvoicePress,
                   },
+                  ...(onInvoiceHistoryPress
+                    ? [
+                        {
+                          label: 'Invoice History',
+                          icon: 'albums-outline' as const,
+                          onPress: onInvoiceHistoryPress,
+                        },
+                      ]
+                    : []),
                   {
                     label: 'Expenses',
                     icon: 'wallet-outline' as const,
                     onPress: onExpensesPress,
                   },
+                  ...(onDocumentsPress
+                    ? [
+                        {
+                          label: 'Documents',
+                          icon: 'folder-open-outline' as const,
+                          onPress: onDocumentsPress,
+                        },
+                      ]
+                    : []),
+                  ...(onSharingPress
+                    ? [
+                        {
+                          label: 'Share Links',
+                          icon: 'share-social-outline' as const,
+                          onPress: onSharingPress,
+                        },
+                      ]
+                    : []),
+                  ...(onAuditLogsPress
+                    ? [
+                        {
+                          label: 'Audit Logs',
+                          icon: 'shield-checkmark-outline' as const,
+                          onPress: onAuditLogsPress,
+                        },
+                      ]
+                    : []),
                   {
                     label: 'OCR Tool',
                     icon: 'scan-outline' as const,
@@ -263,12 +342,19 @@ export const GarageOverviewScreen: React.FC<GarageOverviewScreenProps> = ({
                 ].map((item) => (
                   <TouchableOpacity
                     key={item.label}
-                    style={styles.quickTile}
+                    style={[
+                      styles.quickTile,
+                      isCompactWidth ? { width: '100%' } : null,
+                    ]}
                     onPress={() => item.onPress?.()}
                     activeOpacity={0.8}
+                    accessibilityRole="button"
+                    accessibilityLabel={item.label}
                   >
                     <Ionicons name={item.icon} size={20} color="#0056A2" />
-                    <Text style={styles.quickTileText}>{item.label}</Text>
+                    <Text style={styles.quickTileText} numberOfLines={1}>
+                      {item.label}
+                    </Text>
                   </TouchableOpacity>
                 ))}
               </View>
@@ -314,7 +400,17 @@ export const GarageOverviewScreen: React.FC<GarageOverviewScreenProps> = ({
             <View style={styles.card}>
               <View style={styles.sectionHeaderRow}>
                 <Text style={styles.cardTitle}>Garage Documents</Text>
-                <Text style={styles.countText}>{documents.length}</Text>
+                {onDocumentsPress ? (
+                  <TouchableOpacity
+                    onPress={onDocumentsPress}
+                    activeOpacity={0.75}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                  >
+                    <Text style={styles.countText}>View all ({documents.length})</Text>
+                  </TouchableOpacity>
+                ) : (
+                  <Text style={styles.countText}>{documents.length}</Text>
+                )}
               </View>
               {documents.length === 0 ? (
                 <Text style={styles.emptyText}>
@@ -366,20 +462,44 @@ export const GarageOverviewScreen: React.FC<GarageOverviewScreenProps> = ({
         onClose={() => setPreviewDoc(null)}
       />
 
-      <View style={styles.bottomTabBar}>
-        <TouchableOpacity style={styles.tabItem} onPress={() => onGaragePress?.()}>
+      <View style={styles.bottomTabBar} accessibilityRole="tablist">
+        <TouchableOpacity
+          style={styles.tabItem}
+          onPress={() => onGaragePress?.()}
+          accessibilityRole="tab"
+          accessibilityLabel="Garage"
+          accessibilityState={{ selected: true }}
+        >
           <Ionicons name="home" size={20} color="#0056A2" />
           <Text style={[styles.tabLabel, styles.tabLabelActive]}>Garage</Text>
         </TouchableOpacity>
-        <TouchableOpacity style={styles.tabItem} onPress={() => onVehiclesPress?.()}>
+        <TouchableOpacity
+          style={styles.tabItem}
+          onPress={() => onVehiclesPress?.()}
+          accessibilityRole="tab"
+          accessibilityLabel="Vehicles"
+          accessibilityState={{ selected: false }}
+        >
           <Ionicons name="car-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Vehicles</Text>
         </TouchableOpacity>
-        <TouchableOpacity style={styles.tabItem} onPress={() => onJobsPress?.()}>
+        <TouchableOpacity
+          style={styles.tabItem}
+          onPress={() => onJobsPress?.()}
+          accessibilityRole="tab"
+          accessibilityLabel="Jobs"
+          accessibilityState={{ selected: false }}
+        >
           <Ionicons name="construct-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Jobs</Text>
         </TouchableOpacity>
-        <TouchableOpacity style={styles.tabItem} onPress={() => onBillingPress?.()}>
+        <TouchableOpacity
+          style={styles.tabItem}
+          onPress={() => onBillingPress?.()}
+          accessibilityRole="tab"
+          accessibilityLabel="Billing"
+          accessibilityState={{ selected: false }}
+        >
           <Ionicons name="receipt-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Billing</Text>
         </TouchableOpacity>
@@ -403,8 +523,8 @@ const styles = StyleSheet.create({
   headerLogo: { height: 36, width: 152 },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
@@ -530,7 +650,7 @@ const styles = StyleSheet.create({
     borderTopColor: '#e2e8f0',
     paddingVertical: 8,
   },
-  tabItem: { flex: 1, alignItems: 'center', gap: 3 },
+  tabItem: { flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center', gap: 3 },
   tabLabel: { fontSize: 11, fontWeight: '600', color: '#64748b' },
   tabLabelActive: { color: '#0056A2' },
 });

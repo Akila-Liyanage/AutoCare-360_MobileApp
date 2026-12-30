@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -20,6 +20,12 @@ import {
   GarageCustomerVehicle,
   Vehicle,
 } from '../types/domain.types';
+import {
+  InlineNotice,
+  InlineRefreshBar,
+  NotificationBellButton,
+  SkeletonCardList,
+} from '../components/ui';
 
 export type GarageVehicleRecordStatus =
   | 'verified'
@@ -71,6 +77,8 @@ export const customerVehicleToGarageRecord = (
 };
 
 export interface GarageVehicleRecordsScreenProps {
+  initialVehicles?: GarageVehicleRecord[];
+  unreadNotificationsCount?: number;
   onBackPress?: () => void;
   onNotificationsPress?: () => void;
   onMenuPress?: () => void;
@@ -86,6 +94,8 @@ export interface GarageVehicleRecordsScreenProps {
 export const GarageVehicleRecordsScreen: React.FC<
   GarageVehicleRecordsScreenProps
 > = ({
+  initialVehicles,
+  unreadNotificationsCount = 0,
   onBackPress,
   onNotificationsPress,
   onMenuPress,
@@ -97,9 +107,11 @@ export const GarageVehicleRecordsScreen: React.FC<
   onJobsPress,
   onBillingPress,
 }) => {
-  const [vehicles, setVehicles] = useState<GarageVehicleRecord[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const hasInitialData = (initialVehicles?.length ?? 0) > 0;
+  const [vehicles, setVehicles] = useState<GarageVehicleRecord[]>(initialVehicles ?? []);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState<boolean>(hasInitialData);
+  const [isInitialLoading, setIsInitialLoading] = useState<boolean>(!hasInitialData);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -107,32 +119,39 @@ export const GarageVehicleRecordsScreen: React.FC<
   const [lookupResult, setLookupResult] = useState<GarageVehicleRecord | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
 
-  const loadVehicles = useCallback(
-    async (isRefresh = false) => {
-      if (isRefresh) setRefreshing(true);
-      else setLoading(true);
-      setErrorMsg(null);
-      try {
-        const res = await garageService.getCustomerVehicles();
-        const mapped = res.vehicles.map(customerVehicleToGarageRecord);
-        setVehicles(mapped);
-        onVehiclesLoaded?.(mapped);
-      } catch (err) {
-        setErrorMsg(
-          err instanceof ApiError
-            ? err.message
-            : 'Unable to load customer vehicles right now.'
-        );
-      } finally {
-        setLoading(false);
-        setRefreshing(false);
-      }
-    },
-    [onVehiclesLoaded]
-  );
+  const onVehiclesLoadedRef = useRef(onVehiclesLoaded);
+  onVehiclesLoadedRef.current = onVehiclesLoaded;
+  const hasLoadedOnceRef = useRef<boolean>(hasInitialData);
+  const inFlightRef = useRef<boolean>(false);
+
+  const loadVehicles = useCallback(async (isRefresh = false) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    if (isRefresh || hasLoadedOnceRef.current) setIsRefreshing(true);
+    else setIsInitialLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await garageService.getCustomerVehicles();
+      const mapped = res.vehicles.map(customerVehicleToGarageRecord);
+      setVehicles(mapped);
+      hasLoadedOnceRef.current = true;
+      setHasLoadedOnce(true);
+      onVehiclesLoadedRef.current?.(mapped);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to load customer vehicles right now.'
+      );
+    } finally {
+      inFlightRef.current = false;
+      setIsInitialLoading(false);
+      setIsRefreshing(false);
+    }
+  }, []);
 
   useEffect(() => {
-    loadVehicles(false);
+    loadVehicles(hasLoadedOnceRef.current);
   }, [loadVehicles]);
 
   const handleLookup = async () => {
@@ -232,12 +251,10 @@ export const GarageVehicleRecordsScreen: React.FC<
           accessibilityLabel="AutoCare 360 Logo"
         />
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
-            onPress={() => onNotificationsPress?.()}
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-          </TouchableOpacity>
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
+            onPress={onNotificationsPress}
+          />
           <TouchableOpacity
             style={styles.headerIconButton}
             onPress={() => onMenuPress?.()}
@@ -254,7 +271,7 @@ export const GarageVehicleRecordsScreen: React.FC<
         keyboardShouldPersistTaps="handled"
         refreshControl={
           <RefreshControl
-            refreshing={refreshing}
+            refreshing={isRefreshing}
             onRefresh={() => loadVehicles(true)}
             tintColor="#0056A2"
           />
@@ -307,12 +324,24 @@ export const GarageVehicleRecordsScreen: React.FC<
 
         {lookupResult ? renderVehicleCard(lookupResult, true) : null}
 
-        {loading ? (
-          <View style={styles.stateCard}>
-            <ActivityIndicator size="large" color="#0056A2" />
-            <Text style={styles.stateText}>Loading linked customer vehicles...</Text>
+        {isRefreshing && hasLoadedOnce ? (
+          <InlineRefreshBar label="Updating vehicles..." />
+        ) : null}
+
+        {errorMsg && hasLoadedOnce ? (
+          <View style={{ marginBottom: 12 }}>
+            <InlineNotice
+              tone="error"
+              message={errorMsg}
+              actionLabel="Retry"
+              onAction={() => loadVehicles(true)}
+            />
           </View>
-        ) : errorMsg ? (
+        ) : null}
+
+        {isInitialLoading && !hasLoadedOnce ? (
+          <SkeletonCardList count={2} />
+        ) : errorMsg && !hasLoadedOnce ? (
           <View style={styles.stateCard}>
             <Ionicons name="alert-circle-outline" size={28} color="#dc2626" />
             <Text style={styles.stateTitle}>Could not load customer vehicles</Text>
@@ -380,8 +409,8 @@ const styles = StyleSheet.create({
   headerLogo: { height: 36, width: 152 },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
