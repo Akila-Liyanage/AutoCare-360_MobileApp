@@ -14,10 +14,18 @@ const LEGACY_ASYNC_KEYS = {
   AUTH_USER: '@autocare360_user',
 } as const;
 
-// Ephemeral in-memory fallback only when SecureStore is unavailable (e.g. web)
+// In-memory session cache:
+// - Holds the active session for both persisted (Remember Device ON) and
+//   ephemeral (Remember Device OFF) logins while the app is running.
+// - Never written to AsyncStorage; only written to SecureStore when persist=true.
 let memoryTokens: AuthTokens | null = null;
 let memoryUser: AuthUser | null = null;
 let migrationCompleted = false;
+
+export interface SessionPersistOptions {
+  /** When true (default), persists to SecureStore; when false, keeps session in memory only and clears SecureStore. */
+  persist?: boolean;
+}
 
 const isSecureStoreAvailable = async (): Promise<boolean> => {
   try {
@@ -105,16 +113,23 @@ export const storage = {
     }
   },
 
-  async saveTokens(tokens: AuthTokens): Promise<void> {
+  async saveTokens(
+    tokens: AuthTokens,
+    options: SessionPersistOptions = {}
+  ): Promise<void> {
+    const persist = options.persist !== false;
+    memoryTokens = tokens;
     try {
       const secureAvailable = await isSecureStoreAvailable();
       if (secureAvailable) {
-        await SecureStore.setItemAsync(
-          SECURE_KEYS.AUTH_TOKENS,
-          JSON.stringify(tokens)
-        );
-      } else {
-        memoryTokens = tokens;
+        if (persist) {
+          await SecureStore.setItemAsync(
+            SECURE_KEYS.AUTH_TOKENS,
+            JSON.stringify(tokens)
+          );
+        } else {
+          await SecureStore.deleteItemAsync(SECURE_KEYS.AUTH_TOKENS);
+        }
       }
       await removeLegacyAsyncKeys();
     } catch {
@@ -123,12 +138,22 @@ export const storage = {
   },
 
   async getTokens(): Promise<AuthTokens | null> {
+    if (memoryTokens?.access_token) {
+      return memoryTokens;
+    }
     await this.migrateLegacySession();
+    if (memoryTokens?.access_token) {
+      return memoryTokens;
+    }
     try {
       const secureAvailable = await isSecureStoreAvailable();
       if (secureAvailable) {
         const data = await SecureStore.getItemAsync(SECURE_KEYS.AUTH_TOKENS);
-        return safeJsonParse<AuthTokens>(data);
+        const parsed = safeJsonParse<AuthTokens>(data);
+        if (parsed?.access_token) {
+          memoryTokens = parsed;
+        }
+        return parsed;
       }
       return memoryTokens;
     } catch {
@@ -136,16 +161,23 @@ export const storage = {
     }
   },
 
-  async saveUser(user: AuthUser): Promise<void> {
+  async saveUser(
+    user: AuthUser,
+    options: SessionPersistOptions = {}
+  ): Promise<void> {
+    const persist = options.persist !== false;
+    memoryUser = user;
     try {
       const secureAvailable = await isSecureStoreAvailable();
       if (secureAvailable) {
-        await SecureStore.setItemAsync(
-          SECURE_KEYS.AUTH_USER,
-          JSON.stringify(user)
-        );
-      } else {
-        memoryUser = user;
+        if (persist) {
+          await SecureStore.setItemAsync(
+            SECURE_KEYS.AUTH_USER,
+            JSON.stringify(user)
+          );
+        } else {
+          await SecureStore.deleteItemAsync(SECURE_KEYS.AUTH_USER);
+        }
       }
     } catch {
       // Avoid logging user credentials/session data
@@ -153,17 +185,36 @@ export const storage = {
   },
 
   async getUser(): Promise<AuthUser | null> {
+    if (memoryUser) {
+      return memoryUser;
+    }
     await this.migrateLegacySession();
+    if (memoryUser) {
+      return memoryUser;
+    }
     try {
       const secureAvailable = await isSecureStoreAvailable();
       if (secureAvailable) {
         const data = await SecureStore.getItemAsync(SECURE_KEYS.AUTH_USER);
-        return safeJsonParse<AuthUser>(data);
+        const parsed = safeJsonParse<AuthUser>(data);
+        if (parsed) {
+          memoryUser = parsed;
+        }
+        return parsed;
       }
       return memoryUser;
     } catch {
       return null;
     }
+  },
+
+  /**
+   * Clears only the in-memory session cache (simulates an app cold restart in tests
+   * without erasing persisted SecureStore entries).
+   */
+  clearMemorySession(): void {
+    memoryTokens = null;
+    memoryUser = null;
   },
 
   async clearAuth(): Promise<void> {

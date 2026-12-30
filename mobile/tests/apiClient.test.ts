@@ -413,6 +413,18 @@ async function run() {
     );
   });
 
+  // 18. Trailing /api in base URL does not double-prefix /api/* paths
+  await test('buildApiUrl deduplicates trailing /api base URL with /api/* path', () => {
+    assertEqual(
+      buildApiUrl('http://172.20.10.3:5000/api', '/api/auth/login'),
+      'http://172.20.10.3:5000/api/auth/login'
+    );
+    assertEqual(
+      buildApiUrl('http://172.20.10.3:5000/api/', '/api/vehicles', { limit: 10 }),
+      'http://172.20.10.3:5000/api/vehicles?limit=10'
+    );
+  });
+
   console.log(`\nALL_APICLIENT_TESTS_PASSED=${passed}/${total}`);
 }
 

@@ -10,7 +10,7 @@ import {
   Platform,
   ScrollView,
   Image,
-  Dimensions,
+  useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -18,8 +18,11 @@ import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
 import { THEME } from '../constants/theme';
 import { AuthRole } from '../types/auth.types';
-
-const { width } = Dimensions.get('window');
+import {
+  getKeyboardAvoidingBehavior,
+  getResponsivePadding,
+  UI_LAYOUT,
+} from '../components/ui';
 
 interface LoginScreenProps {
   onNavigateToRegister: () => void;
@@ -28,12 +31,6 @@ interface LoginScreenProps {
   successNotice?: string | null;
   onDismissSuccessNotice?: () => void;
 }
-
-const DEV_QUICK_FILL_EMAILS: Record<AuthRole, string> = {
-  owner: 'david.silva@autocare.io',
-  garage: 'service@apexprecision.com',
-  admin: 'admin.silva@autocare.io',
-};
 
 const ROLE_BUTTON_LABELS: Record<AuthRole, string> = {
   owner: 'Sign In As Vehicle Owner',
@@ -59,6 +56,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     isLoading,
   } = useAuth();
 
+  const { width: windowWidth } = useWindowDimensions();
+  const logoWidth = Math.min(windowWidth * 0.65, 230);
+  const horizontalPadding = getResponsivePadding(windowWidth);
   const [selectedRole, setSelectedRole] = useState<AuthRole>('owner');
   const [email, setEmail] = useState<string>(initialEmail || '');
   const [password, setPassword] = useState<string>('');
@@ -67,21 +67,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [localError, setLocalError] = useState<string | null>(null);
   const [localSuccess, setLocalSuccess] = useState<string | null>(null);
 
-  const isDevMode = typeof __DEV__ !== 'undefined' && __DEV__;
-
   const handleRoleSelect = (role: AuthRole) => {
     setSelectedRole(role);
+    // Always clear credentials on manual role switch so values never leak across role tabs
+    setEmail('');
+    setPassword('');
     setLocalError(null);
     setLocalSuccess(null);
     clearError();
     clearPendingVerification();
-  };
-
-  const handleDevQuickFillEmail = () => {
-    if (!isDevMode) return;
-    setEmail(DEV_QUICK_FILL_EMAILS[selectedRole]);
-    setLocalError(null);
-    clearError();
   };
 
   const handleLoginSubmit = async () => {
@@ -136,7 +130,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       <View style={styles.topLogoBar}>
         <Image
           source={require('../../assets/autocare-logo.png')}
-          style={styles.logoImage}
+          style={[styles.logoImage, { width: logoWidth }]}
           resizeMode="contain"
           accessible
           accessibilityLabel="AutoCare 360 Logo"
@@ -159,10 +153,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
         <KeyboardAvoidingView
           style={styles.keyboardContainer}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={getKeyboardAvoidingBehavior()}
         >
           <ScrollView
-            contentContainerStyle={styles.scrollContent}
+            contentContainerStyle={[
+              styles.scrollContent,
+              { paddingHorizontal: horizontalPadding },
+            ]}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
@@ -173,7 +170,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 <View style={styles.shieldBadge}>
                   <Ionicons name="shield-checkmark-outline" size={18} color="#00B4EB" />
                 </View>
-                <Text style={styles.cardTitle}>Sign In to AutoCare 360</Text>
+                <Text style={styles.cardTitle} accessibilityRole="header">
+                  Sign In to AutoCare 360
+                </Text>
                 <Text style={styles.cardSubtitle}>
                   Access your digital vehicle passport, garage workstation, or administrative audit console
                 </Text>
@@ -294,21 +293,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   </View>
                 ) : null}
 
-                {/* Dev-only quick-fill email helper (never shown in release builds, no password hardcoded) */}
-                {isDevMode ? (
-                  <TouchableOpacity
-                    style={styles.devQuickFillBtn}
-                    onPress={handleDevQuickFillEmail}
-                    disabled={isLoading}
-                    activeOpacity={0.75}
-                  >
-                    <Ionicons name="flask-outline" size={13} color="#475569" />
-                    <Text style={styles.devQuickFillText}>
-                      DEV: Fill {selectedRole} email
-                    </Text>
-                  </TouchableOpacity>
-                ) : null}
-
                 {/* Account Email Field */}
                 <View style={styles.formGroup}>
                   <Text style={styles.inputLabel}>Account Email</Text>
@@ -395,7 +379,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       <Ionicons name="checkmark" size={12} color="#ffffff" />
                     )}
                   </View>
-                  <Text style={styles.rememberText}>Remember this device for 30 days</Text>
+                  <Text style={styles.rememberText}>Keep me signed in on this device</Text>
                 </TouchableOpacity>
 
                 {/* Sign In CTA Button */}
@@ -442,29 +426,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           </ScrollView>
         </KeyboardAvoidingView>
       </LinearGradient>
-
-      {/* 4. Bottom Navigation Bar matching Screenshot */}
-      <View style={styles.bottomTabBar}>
-        <TouchableOpacity style={styles.tabItem} activeOpacity={0.7}>
-          <Ionicons name="home" size={20} color="#0056A2" />
-          <Text style={[styles.tabLabel, styles.tabLabelActive]}>Home</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.tabItem} activeOpacity={0.7}>
-          <Ionicons name="car-outline" size={20} color="#64748b" />
-          <Text style={styles.tabLabel}>Vehicles</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.tabItem} activeOpacity={0.7}>
-          <Ionicons name="document-text-outline" size={20} color="#64748b" />
-          <Text style={styles.tabLabel}>Records</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.tabItem} activeOpacity={0.7}>
-          <Ionicons name="person-outline" size={20} color="#64748b" />
-          <Text style={styles.tabLabel}>Profile</Text>
-        </TouchableOpacity>
-      </View>
     </SafeAreaView>
   );
 };
@@ -512,24 +473,6 @@ const styles = StyleSheet.create({
     color: '#004684',
     fontWeight: '600',
   },
-  devQuickFillBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-end',
-    gap: 5,
-    backgroundColor: '#f8fafc',
-    borderWidth: 1,
-    borderColor: '#cbd5e1',
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    marginBottom: 10,
-  },
-  devQuickFillText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#475569',
-  },
   topLogoBar: {
     height: 60,
     backgroundColor: '#ffffff',
@@ -541,7 +484,7 @@ const styles = StyleSheet.create({
   },
   logoImage: {
     height: 44,
-    width: Math.min(width * 0.65, 230),
+    maxWidth: 230,
   },
   gradientContainer: {
     flex: 1,
@@ -567,6 +510,9 @@ const styles = StyleSheet.create({
     paddingVertical: 18,
   },
   card: {
+    width: '100%',
+    maxWidth: UI_LAYOUT.authCardMaxWidth,
+    alignSelf: 'center',
     backgroundColor: '#ffffff',
     borderRadius: 18,
     overflow: 'hidden',
@@ -849,32 +795,6 @@ const styles = StyleSheet.create({
     color: '#0056A2',
     textAlign: 'center',
     marginTop: 1,
-  },
-  bottomTabBar: {
-    height: 56,
-    backgroundColor: '#ffffff',
-    borderTopWidth: 1,
-    borderTopColor: '#e2e8f0',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
-    paddingBottom: 4,
-  },
-  tabItem: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 4,
-    flex: 1,
-  },
-  tabLabel: {
-    fontSize: 10,
-    color: '#64748b',
-    marginTop: 2,
-    fontWeight: '500',
-  },
-  tabLabelActive: {
-    color: '#0056A2',
-    fontWeight: '700',
   },
 });
 

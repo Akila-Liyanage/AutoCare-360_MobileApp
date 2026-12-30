@@ -3,6 +3,7 @@ export type AuthRole = 'owner' | 'garage' | 'admin';
 export interface AuthTokens {
   access_token: string;
   expires_in: number;
+  expires_at?: number;
   refresh_expires_in?: number;
   refresh_token?: string;
   token_type: string;
@@ -58,6 +59,7 @@ export interface ProfileUpdatePayload {
   fullName?: string;
   phone?: string;
   displayName?: string;
+  profileImage?: string;
   preferredLanguage?: string;
   timezone?: string;
   city?: string;
@@ -69,6 +71,7 @@ export interface AuthContextType {
   token: string | null;
   tokens: AuthTokens | null;
   isAuthenticated: boolean;
+  isInitializing: boolean;
   isLoading: boolean;
   error: string | null;
   sessionNotice: string | null;

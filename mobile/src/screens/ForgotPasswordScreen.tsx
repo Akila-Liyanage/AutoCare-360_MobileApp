@@ -10,14 +10,18 @@ import {
   Platform,
   ScrollView,
   Image,
-  Dimensions,
+  useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { requestPasswordReset } from '../services/auth.service';
+import {
+  getKeyboardAvoidingBehavior,
+  getResponsivePadding,
+  UI_LAYOUT,
+} from '../components/ui';
 
-const { width } = Dimensions.get('window');
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 interface ForgotPasswordScreenProps {
@@ -31,6 +35,9 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
   onNavigateToLogin,
   onContinue,
 }) => {
+  const { width: windowWidth } = useWindowDimensions();
+  const logoWidth = Math.min(windowWidth * 0.65, 230);
+  const horizontalPadding = getResponsivePadding(windowWidth);
   const [contactInput, setContactInput] = useState<string>(initialIdentifier);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -73,7 +80,7 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
       <View style={styles.topLogoBar}>
         <Image
           source={require('../../assets/autocare-logo.png')}
-          style={styles.logoImage}
+          style={[styles.logoImage, { width: logoWidth }]}
           resizeMode="contain"
           accessible
           accessibilityLabel="AutoCare 360 Logo"
@@ -95,10 +102,13 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
 
         <KeyboardAvoidingView
           style={styles.keyboardContainer}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={getKeyboardAvoidingBehavior()}
         >
           <ScrollView
-            contentContainerStyle={styles.scrollContent}
+            contentContainerStyle={[
+              styles.scrollContent,
+              { paddingHorizontal: horizontalPadding },
+            ]}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
@@ -110,13 +120,17 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
                 onPress={onNavigateToLogin}
                 activeOpacity={0.7}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
+                accessibilityLabel="Back to sign in"
               >
                 <Ionicons name="arrow-back" size={16} color="#0056A2" />
                 <Text style={styles.backButtonText}>Back</Text>
               </TouchableOpacity>
 
               {/* Title & Explanatory Copy */}
-              <Text style={styles.cardTitle}>Reset Password</Text>
+              <Text style={styles.cardTitle} accessibilityRole="header">
+                Reset Password
+              </Text>
               <Text style={styles.cardSubtitle}>
                 Enter the email address associated with your AutoCare 360 account to receive a 6-digit verification code.
               </Text>
@@ -172,6 +186,9 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
                 onPress={handleContinue}
                 disabled={isSubmitting}
                 activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityLabel="Send Verification Code"
+                accessibilityState={{ disabled: isSubmitting, busy: isSubmitting }}
               >
                 {isSubmitting ? (
                   <ActivityIndicator color="#ffffff" size="small" />
@@ -183,29 +200,6 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
           </ScrollView>
         </KeyboardAvoidingView>
       </LinearGradient>
-
-      {/* 4. Bottom Navigation Bar Visual */}
-      <View style={styles.bottomTabBar}>
-        <TouchableOpacity style={styles.tabItem} activeOpacity={0.7}>
-          <Ionicons name="home" size={20} color="#0056A2" />
-          <Text style={[styles.tabLabel, styles.tabLabelActive]}>Home</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.tabItem} activeOpacity={0.7}>
-          <Ionicons name="car-outline" size={20} color="#64748b" />
-          <Text style={styles.tabLabel}>Vehicles</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.tabItem} activeOpacity={0.7}>
-          <Ionicons name="document-text-outline" size={20} color="#64748b" />
-          <Text style={styles.tabLabel}>Records</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.tabItem} activeOpacity={0.7}>
-          <Ionicons name="person-outline" size={20} color="#64748b" />
-          <Text style={styles.tabLabel}>Profile</Text>
-        </TouchableOpacity>
-      </View>
     </SafeAreaView>
   );
 };
@@ -226,7 +220,7 @@ const styles = StyleSheet.create({
   },
   logoImage: {
     height: 44,
-    width: Math.min(width * 0.65, 230),
+    maxWidth: 230,
   },
   gradientContainer: {
     flex: 1,
@@ -252,6 +246,9 @@ const styles = StyleSheet.create({
     paddingVertical: 18,
   },
   card: {
+    width: '100%',
+    maxWidth: UI_LAYOUT.authCardMaxWidth,
+    alignSelf: 'center',
     backgroundColor: '#ffffff',
     borderRadius: 18,
     paddingHorizontal: 20,
@@ -360,32 +357,6 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: '700',
     letterSpacing: 0.2,
-  },
-  bottomTabBar: {
-    height: 56,
-    backgroundColor: '#ffffff',
-    borderTopWidth: 1,
-    borderTopColor: '#e2e8f0',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
-    paddingBottom: 4,
-  },
-  tabItem: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 4,
-    flex: 1,
-  },
-  tabLabel: {
-    fontSize: 10,
-    color: '#64748b',
-    marginTop: 2,
-    fontWeight: '500',
-  },
-  tabLabelActive: {
-    color: '#0056A2',
-    fontWeight: '700',
   },
 });
 

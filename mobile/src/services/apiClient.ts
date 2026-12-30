@@ -1,4 +1,4 @@
-import { APP_CONFIG } from '../constants/config';
+import { APP_CONFIG, isTrustedApiUrl } from '../constants/config';
 import { storage } from '../utils/storage';
 import {
   ApiError,
@@ -71,9 +71,19 @@ export const buildApiUrl = (
 ): string => {
   const cleanBase = baseUrl.replace(/\/+$/, '');
   const isAbsolute = /^https?:\/\//i.test(path);
+  let normalizedPath = path.replace(/^\/+/, '');
+  if (
+    !isAbsolute &&
+    /\/api$/i.test(cleanBase) &&
+    /^api(\/|$)/i.test(normalizedPath)
+  ) {
+    normalizedPath = normalizedPath.replace(/^api\/?/i, '');
+  }
   const basePath = isAbsolute
     ? path
-    : `${cleanBase}/${path.replace(/^\/+/, '')}`;
+    : normalizedPath
+    ? `${cleanBase}/${normalizedPath}`
+    : cleanBase;
 
   const qs = buildQueryString(query);
   if (!qs) return basePath;
@@ -121,6 +131,7 @@ const mapStatusToErrorCode = (status: number): ApiErrorCode => {
   if (status === 404) return 'NOT_FOUND';
   if (status === 409) return 'CONFLICT';
   if (status === 429) return 'RATE_LIMITED';
+  if (status === 503) return 'SERVICE_UNAVAILABLE';
   return 'SERVER';
 };
 
@@ -139,11 +150,28 @@ const defaultMessageForStatus = (status: number): string => {
       return 'This action conflicts with an existing record.';
     case 429:
       return 'Too many requests. Please wait a moment and try again.';
+    case 503:
+      return 'AutoCare 360 service is temporarily unavailable. Please try again shortly.';
     default:
       return status >= 500
         ? 'The AutoCare 360 server encountered an error. Please try again shortly.'
         : 'Unable to complete the request right now.';
   }
+};
+
+export const sanitizeDiagnosticMessage = (raw: unknown): string => {
+  const text =
+    raw instanceof Error
+      ? raw.message
+      : typeof raw === 'string'
+      ? raw
+      : 'Unexpected application error';
+  return text
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_JWT]')
+    .replace(/\b[a-f0-9]{64}\b/gi, '[REDACTED_TOKEN]')
+    .replace(/(password|secret|otp|resetToken)["']?\s*[:=]\s*["']?[^\s,"'}]+/gi, '$1=[REDACTED]')
+    .slice(0, 240);
 };
 
 export const createApiClient = (runtimeConfig: ApiClientRuntimeConfig = {}) => {
@@ -165,7 +193,22 @@ export const createApiClient = (runtimeConfig: ApiClientRuntimeConfig = {}) => {
     unauthorizedTriggered = false;
   };
 
-  const triggerGlobalUnauthorizedOnce = async (apiError: ApiError) => {
+  const triggerGlobalUnauthorizedOnce = async (
+    apiError: ApiError,
+    failedToken?: string | null
+  ) => {
+    // Ignore stale 401 responses from a superseded session/account token
+    if (failedToken) {
+      try {
+        const currentToken = await getAccessToken();
+        if (currentToken && currentToken !== failedToken) {
+          return;
+        }
+      } catch {
+        // Proceed conservatively if token read fails
+      }
+    }
+
     if (unauthorizedTriggered) return;
     unauthorizedTriggered = true;
 
@@ -200,13 +243,21 @@ export const createApiClient = (runtimeConfig: ApiClientRuntimeConfig = {}) => {
     const method = options.method || 'GET';
     const headers: Record<string, string> = { ...(options.headers || {}) };
 
-    // Attach Bearer token automatically for authenticated requests
+    // Attach Bearer token automatically for authenticated requests ONLY to the trusted API origin
     let usedAuthToken = false;
+    let requestToken: string | null = null;
     if (!options.skipAuth) {
+      if (!isTrustedApiUrl(fullUrl, baseUrl)) {
+        throw new ApiError(
+          'Blocked credential transmission to an untrusted external origin.',
+          'CONFIG'
+        );
+      }
       const token = options.authToken ?? (await getAccessToken());
       if (token) {
         headers.Authorization = `Bearer ${token}`;
         usedAuthToken = true;
+        requestToken = token;
       }
     }
 
@@ -236,7 +287,23 @@ export const createApiClient = (runtimeConfig: ApiClientRuntimeConfig = {}) => {
 
     const timeoutMs = options.timeoutMs ?? defaultTimeoutMs;
     const controller = new AbortController();
+    let timedOut = false;
+    let callerAborted = false;
+
+    const handleCallerAbort = () => {
+      callerAborted = true;
+      controller.abort();
+    };
+
+    if (options.signal) {
+      if (options.signal.aborted) {
+        throw new ApiError('Request cancelled.', 'NETWORK');
+      }
+      options.signal.addEventListener('abort', handleCallerAbort);
+    }
+
     const timeoutId = setTimeout(() => {
+      timedOut = true;
       controller.abort();
     }, timeoutMs);
 
@@ -249,7 +316,10 @@ export const createApiClient = (runtimeConfig: ApiClientRuntimeConfig = {}) => {
         signal: controller.signal,
       });
     } catch (err: unknown) {
-      if (err instanceof Error && err.name === 'AbortError') {
+      if (callerAborted) {
+        throw new ApiError('Request cancelled.', 'NETWORK');
+      }
+      if (timedOut || (err instanceof Error && err.name === 'AbortError')) {
         throw new ApiError(
           'Connection timed out while contacting AutoCare 360. Please check your network and try again.',
           'TIMEOUT'
@@ -261,6 +331,9 @@ export const createApiClient = (runtimeConfig: ApiClientRuntimeConfig = {}) => {
       );
     } finally {
       clearTimeout(timeoutId);
+      if (options.signal) {
+        options.signal.removeEventListener('abort', handleCallerAbort);
+      }
     }
 
     // 204 No Content or empty body handling
@@ -316,14 +389,14 @@ export const createApiClient = (runtimeConfig: ApiClientRuntimeConfig = {}) => {
 
     const apiError = new ApiError(backendMessage, code, response.status, details);
 
-    // Trigger global 401 session invalidation once for authenticated requests only
+    // Trigger global 401 session invalidation once for authenticated requests matching the active session
     if (
       response.status === 401 &&
       !options.skipAuth &&
       !options.skipUnauthorizedHandler &&
       usedAuthToken
     ) {
-      await triggerGlobalUnauthorizedOnce(apiError);
+      await triggerGlobalUnauthorizedOnce(apiError, requestToken);
     }
 
     throw apiError;

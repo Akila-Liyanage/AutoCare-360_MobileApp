@@ -10,15 +10,18 @@ import {
   Platform,
   ScrollView,
   Image,
-  Dimensions,
+  useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
 import { AuthRole } from '../types/auth.types';
-
-const { width } = Dimensions.get('window');
+import {
+  getKeyboardAvoidingBehavior,
+  getResponsivePadding,
+  UI_LAYOUT,
+} from '../components/ui';
 
 interface RegisterScreenProps {
   onNavigateToLogin: (registeredEmail?: string) => void;
@@ -27,6 +30,9 @@ interface RegisterScreenProps {
 export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigateToLogin }) => {
   const { register, clearError, isLoading, login } = useAuth();
 
+  const { width: windowWidth } = useWindowDimensions();
+  const logoWidth = Math.min(windowWidth * 0.65, 230);
+  const horizontalPadding = getResponsivePadding(windowWidth);
   const [selectedRole, setSelectedRole] = useState<'owner' | 'garage'>('owner');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -146,8 +152,10 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigateToLogi
       <View style={styles.topLogoBar}>
         <Image
           source={require('../../assets/autocare-logo.png')}
-          style={styles.logoImage}
+          style={[styles.logoImage, { width: logoWidth }]}
           resizeMode="contain"
+          accessible
+          accessibilityLabel="AutoCare 360 Logo"
         />
       </View>
 
@@ -166,10 +174,13 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigateToLogi
 
         <KeyboardAvoidingView
           style={styles.keyboardContainer}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={getKeyboardAvoidingBehavior()}
         >
           <ScrollView
-            contentContainerStyle={styles.scrollContent}
+            contentContainerStyle={[
+              styles.scrollContent,
+              { paddingHorizontal: horizontalPadding },
+            ]}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
@@ -179,7 +190,9 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigateToLogi
                 <View style={styles.shieldBadge}>
                   <Ionicons name="person-add-outline" size={18} color="#00B4EB" />
                 </View>
-                <Text style={styles.cardTitle}>Create AutoCare Account</Text>
+                <Text style={styles.cardTitle} accessibilityRole="header">
+                  Create AutoCare Account
+                </Text>
                 <Text style={styles.cardSubtitle}>
                   Register your vehicle passport or verified service garage workstation
                 </Text>
@@ -495,7 +508,7 @@ const styles = StyleSheet.create({
   },
   logoImage: {
     height: 44,
-    width: Math.min(width * 0.65, 230),
+    maxWidth: 230,
   },
   gradientContainer: {
     flex: 1,
@@ -519,6 +532,9 @@ const styles = StyleSheet.create({
     paddingVertical: 18,
   },
   card: {
+    width: '100%',
+    maxWidth: UI_LAYOUT.authCardMaxWidth,
+    alignSelf: 'center',
     backgroundColor: '#ffffff',
     borderRadius: 18,
     overflow: 'hidden',

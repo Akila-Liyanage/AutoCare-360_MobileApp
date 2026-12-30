@@ -10,15 +10,19 @@ import {
   Platform,
   ScrollView,
   Image,
-  Dimensions,
+  useWindowDimensions,
   TextInputKeyPressEvent,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { resendResetCode, verifyResetCode } from '../services/auth.service';
+import {
+  getKeyboardAvoidingBehavior,
+  getResponsivePadding,
+  UI_LAYOUT,
+} from '../components/ui';
 
-const { width } = Dimensions.get('window');
 const CODE_LENGTH = 6;
 const RESEND_COOLDOWN_SECONDS = 60;
 
@@ -40,6 +44,9 @@ export const VerifyCodeScreen: React.FC<VerifyCodeScreenProps> = ({
   onBack,
   onContinue,
 }) => {
+  const { width: windowWidth } = useWindowDimensions();
+  const logoWidth = Math.min(windowWidth * 0.65, 230);
+  const horizontalPadding = getResponsivePadding(windowWidth);
   const [digits, setDigits] = useState<string[]>(buildEmptyDigits);
   const [focusedIndex, setFocusedIndex] = useState<number>(0);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -159,7 +166,7 @@ export const VerifyCodeScreen: React.FC<VerifyCodeScreenProps> = ({
       <View style={styles.topLogoBar}>
         <Image
           source={require('../../assets/autocare-logo.png')}
-          style={styles.logoImage}
+          style={[styles.logoImage, { width: logoWidth }]}
           resizeMode="contain"
           accessible
           accessibilityLabel="AutoCare 360 Logo"
@@ -181,10 +188,13 @@ export const VerifyCodeScreen: React.FC<VerifyCodeScreenProps> = ({
 
         <KeyboardAvoidingView
           style={styles.keyboardContainer}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={getKeyboardAvoidingBehavior()}
         >
           <ScrollView
-            contentContainerStyle={styles.scrollContent}
+            contentContainerStyle={[
+              styles.scrollContent,
+              { paddingHorizontal: horizontalPadding },
+            ]}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
@@ -196,13 +206,17 @@ export const VerifyCodeScreen: React.FC<VerifyCodeScreenProps> = ({
                 onPress={onBack}
                 activeOpacity={0.7}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
+                accessibilityLabel="Back"
               >
                 <Ionicons name="arrow-back" size={16} color="#0056A2" />
                 <Text style={styles.backButtonText}>Back</Text>
               </TouchableOpacity>
 
               {/* Title & Supporting Copy */}
-              <Text style={styles.cardTitle}>Enter Verification Code</Text>
+              <Text style={styles.cardTitle} accessibilityRole="header">
+                Enter Verification Code
+              </Text>
               <Text style={styles.cardSubtitle}>
                 The Verification Code Has Been Sent To Your Email
               </Text>
@@ -263,6 +277,8 @@ export const VerifyCodeScreen: React.FC<VerifyCodeScreenProps> = ({
                       autoFocus={index === 0}
                       selectTextOnFocus
                       editable={!isVerifying}
+                      placeholder="•"
+                      placeholderTextColor="#94a3b8"
                       textAlign="center"
                       returnKeyType={index === CODE_LENGTH - 1 ? 'done' : 'next'}
                       onSubmitEditing={
@@ -300,6 +316,9 @@ export const VerifyCodeScreen: React.FC<VerifyCodeScreenProps> = ({
                 onPress={handleContinue}
                 disabled={isVerifying}
                 activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityLabel="Verify Code"
+                accessibilityState={{ disabled: isVerifying, busy: isVerifying }}
               >
                 {isVerifying ? (
                   <ActivityIndicator color="#ffffff" size="small" />
@@ -311,29 +330,6 @@ export const VerifyCodeScreen: React.FC<VerifyCodeScreenProps> = ({
           </ScrollView>
         </KeyboardAvoidingView>
       </LinearGradient>
-
-      {/* 4. Bottom Navigation Bar Visual */}
-      <View style={styles.bottomTabBar}>
-        <TouchableOpacity style={styles.tabItem} activeOpacity={0.7}>
-          <Ionicons name="home" size={20} color="#0056A2" />
-          <Text style={[styles.tabLabel, styles.tabLabelActive]}>Home</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.tabItem} activeOpacity={0.7}>
-          <Ionicons name="car-outline" size={20} color="#64748b" />
-          <Text style={styles.tabLabel}>Vehicles</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.tabItem} activeOpacity={0.7}>
-          <Ionicons name="document-text-outline" size={20} color="#64748b" />
-          <Text style={styles.tabLabel}>Records</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.tabItem} activeOpacity={0.7}>
-          <Ionicons name="person-outline" size={20} color="#64748b" />
-          <Text style={styles.tabLabel}>Profile</Text>
-        </TouchableOpacity>
-      </View>
     </SafeAreaView>
   );
 };
@@ -354,7 +350,7 @@ const styles = StyleSheet.create({
   },
   logoImage: {
     height: 44,
-    width: Math.min(width * 0.65, 230),
+    maxWidth: 230,
   },
   gradientContainer: {
     flex: 1,
@@ -380,6 +376,9 @@ const styles = StyleSheet.create({
     paddingVertical: 18,
   },
   card: {
+    width: '100%',
+    maxWidth: UI_LAYOUT.authCardMaxWidth,
+    alignSelf: 'center',
     backgroundColor: '#ffffff',
     borderRadius: 18,
     paddingHorizontal: 20,
@@ -540,32 +539,6 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: '700',
     letterSpacing: 0.2,
-  },
-  bottomTabBar: {
-    height: 56,
-    backgroundColor: '#ffffff',
-    borderTopWidth: 1,
-    borderTopColor: '#e2e8f0',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
-    paddingBottom: 4,
-  },
-  tabItem: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 4,
-    flex: 1,
-  },
-  tabLabel: {
-    fontSize: 10,
-    color: '#64748b',
-    marginTop: 2,
-    fontWeight: '500',
-  },
-  tabLabelActive: {
-    color: '#0056A2',
-    fontWeight: '700',
   },
 });
 

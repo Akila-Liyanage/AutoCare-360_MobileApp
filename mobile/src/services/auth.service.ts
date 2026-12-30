@@ -21,6 +21,7 @@ export type AuthErrorCode =
   | 'PENDING_VERIFICATION'
   | 'INACTIVE_GARAGE'
   | 'VALIDATION'
+  | 'SERVICE_UNAVAILABLE'
   | 'SERVER';
 
 export class AuthServiceError extends Error {
@@ -134,6 +135,14 @@ const mapApiErrorToAuthError = (
     if (err.code === 'VALIDATION') {
       return new AuthServiceError(err.message, 'VALIDATION', err.status);
     }
+    if (err.code === 'SERVICE_UNAVAILABLE' || err.status === 503) {
+      return new AuthServiceError(
+        err.message ||
+          'Database service is temporarily unavailable. Please try again shortly.',
+        'SERVICE_UNAVAILABLE',
+        503
+      );
+    }
     return new AuthServiceError(
       err.message || options.fallbackMessage || 'Unable to complete the request right now.',
       'SERVER',
@@ -156,13 +165,111 @@ const buildPendingGarageMessage = (user: AuthUser): string => {
   return reason ? `${base} Note: ${reason}` : base;
 };
 
+const VALID_AUTH_ROLES: ReadonlySet<AuthRole> = new Set(['owner', 'garage', 'admin']);
+
+const BASE64_CHARS =
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+const decodeBase64UrlToUtf8 = (segment: string): string | null => {
+  try {
+    const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (normalized.length % 4)) % 4;
+    const padded = normalized + '='.repeat(padLen);
+
+    let buffer = 0;
+    let bits = 0;
+    const bytes: number[] = [];
+
+    for (let i = 0; i < padded.length; i += 1) {
+      const ch = padded[i];
+      if (ch === '=') break;
+      const idx = BASE64_CHARS.indexOf(ch);
+      if (idx === -1) return null;
+      buffer = (buffer << 6) | idx;
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        bytes.push((buffer >> bits) & 0xff);
+      }
+    }
+
+    let out = '';
+    for (let i = 0; i < bytes.length; i += 1) {
+      out += String.fromCharCode(bytes[i]);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+};
+
+export interface JwtExpiryInfo {
+  expMs: number | null;
+  expiresInSeconds: number | null;
+}
+
+/**
+ * Reads standard JWT `exp` / `iat` claims without modifying or extending backend token validity.
+ * Returns nulls for non-JWT tokens (signature verification always happens on the backend).
+ */
+export const decodeJwtExpiry = (token?: string | null): JwtExpiryInfo => {
+  if (!token || typeof token !== 'string') {
+    return { expMs: null, expiresInSeconds: null };
+  }
+  const parts = token.trim().split('.');
+  if (parts.length !== 3) {
+    return { expMs: null, expiresInSeconds: null };
+  }
+  const decoded = decodeBase64UrlToUtf8(parts[1]);
+  if (!decoded) {
+    return { expMs: null, expiresInSeconds: null };
+  }
+  try {
+    const payload = JSON.parse(decoded) as { exp?: unknown; iat?: unknown };
+    if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) {
+      return { expMs: null, expiresInSeconds: null };
+    }
+    const expMs = payload.exp * 1000;
+    const iatMs =
+      typeof payload.iat === 'number' && Number.isFinite(payload.iat)
+        ? payload.iat * 1000
+        : null;
+    const expiresInSeconds =
+      iatMs !== null && expMs > iatMs
+        ? Math.floor((expMs - iatMs) / 1000)
+        : Math.max(0, Math.floor((expMs - Date.now()) / 1000));
+    return { expMs, expiresInSeconds };
+  } catch {
+    return { expMs: null, expiresInSeconds: null };
+  }
+};
+
+export const isJwtExpired = (
+  token?: string | null,
+  nowMs: number = Date.now()
+): boolean => {
+  const { expMs } = decodeJwtExpiry(token);
+  if (expMs === null) return false;
+  return expMs <= nowMs;
+};
+
+const isValidAuthRole = (value: unknown): value is AuthRole =>
+  typeof value === 'string' && VALID_AUTH_ROLES.has(value as AuthRole);
+
 const normalizeAuthUser = (
   rawUser: Record<string, any> | null | undefined,
   fallbackEmail?: string,
   fallbackRole?: AuthRole
 ): AuthUser => {
   const source = rawUser || {};
-  const resolvedRole = (source.role || fallbackRole || 'owner') as AuthRole;
+  const rawRole = source.role ?? fallbackRole;
+  if (!isValidAuthRole(rawRole)) {
+    throw new AuthServiceError(
+      'Unable to verify your account role from the server. Please contact support.',
+      'SERVER'
+    );
+  }
+  const resolvedRole: AuthRole = rawRole;
   const resolvedEmail = source.email || fallbackEmail || '';
   const resolvedName =
     source.fullName ||
@@ -223,8 +330,22 @@ export const login = async (
     );
 
     const token = data?.data?.token || data?.token;
-    const rawUser = data?.data?.user || data?.user || {};
-    const user = normalizeAuthUser(rawUser, normalizedEmail, requestedRole);
+    const rawUser = data?.data?.user || data?.user;
+    if (!rawUser || typeof rawUser !== 'object') {
+      throw new AuthServiceError(
+        'Authentication response did not include account details.',
+        'SERVER'
+      );
+    }
+    const user = normalizeAuthUser(rawUser, normalizedEmail);
+
+    if (requestedRole && user.role !== requestedRole) {
+      throw new AuthServiceError(
+        `Role mismatch. Your account is registered as '${user.role}', but you attempted to sign in as '${requestedRole}'.`,
+        'ROLE_MISMATCH',
+        403
+      );
+    }
 
     if (user.status === 'suspended') {
       throw new AuthServiceError(
@@ -242,16 +363,34 @@ export const login = async (
       );
     }
 
-    if (!token) {
+    if (user.role === 'garage' && user.status && user.status !== 'active') {
+      throw new AuthServiceError(
+        'Your garage account is not active yet. Please wait for administrator verification.',
+        'INACTIVE_GARAGE',
+        403
+      );
+    }
+
+    if (!token || typeof token !== 'string') {
       throw new AuthServiceError(
         'Authentication response did not include an access token.',
         'SERVER'
       );
     }
 
+    if (isJwtExpired(token)) {
+      throw new AuthServiceError(
+        'Received an expired authentication token. Please sign in again.',
+        'UNAUTHORIZED',
+        401
+      );
+    }
+
+    const jwtExpiry = decodeJwtExpiry(token);
     const tokens: AuthTokens = {
       access_token: token,
-      expires_in: 604800,
+      expires_in: jwtExpiry.expiresInSeconds ?? 604800,
+      ...(jwtExpiry.expMs !== null ? { expires_at: jwtExpiry.expMs } : {}),
       token_type: 'Bearer',
     };
 
@@ -338,6 +477,14 @@ export const registerUser = async (
 export const verifyWithBackend = async (
   accessToken: string
 ): Promise<{ authenticated: boolean; user: AuthUser; raw: any }> => {
+  if (!accessToken || isJwtExpired(accessToken)) {
+    throw new AuthServiceError(
+      'Your session has expired. Please sign in again.',
+      'UNAUTHORIZED',
+      401
+    );
+  }
+
   try {
     const data = await apiClient.get<any>('/api/auth/me', {
       authToken: accessToken,
@@ -365,6 +512,14 @@ export const verifyWithBackend = async (
       throw new AuthServiceError(
         buildPendingGarageMessage(user),
         'PENDING_VERIFICATION',
+        403
+      );
+    }
+
+    if (user.role === 'garage' && user.status && user.status !== 'active') {
+      throw new AuthServiceError(
+        'Your garage account is not active yet. Please wait for administrator verification.',
+        'INACTIVE_GARAGE',
         403
       );
     }
@@ -574,4 +729,6 @@ export default {
   verifyResetCode,
   resendResetCode,
   confirmPasswordReset,
+  decodeJwtExpiry,
+  isJwtExpired,
 };

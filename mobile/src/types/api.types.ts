@@ -5,6 +5,7 @@ export type ApiErrorCode =
   | 'NOT_FOUND'
   | 'CONFLICT'
   | 'RATE_LIMITED'
+  | 'SERVICE_UNAVAILABLE'
   | 'SERVER'
   | 'NETWORK'
   | 'TIMEOUT'
@@ -42,6 +43,8 @@ export interface ApiRequestOptions {
   skipUnauthorizedHandler?: boolean;
   /** Response parsing mode; defaults to 'json'. */
   responseType?: 'json' | 'text' | 'blob';
+  /** Optional caller AbortSignal to cancel obsolete in-flight requests cleanly. */
+  signal?: AbortSignal;
 }
 
 export class ApiError extends Error {
