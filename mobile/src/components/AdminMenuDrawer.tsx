@@ -16,6 +16,7 @@ export type AdminMenuDestination =
   | 'adminDashboard'
   | 'adminUsers'
   | 'adminGarages'
+  | 'adminNotifications'
   | 'adminAuditLogs';
 
 export interface AdminMenuDrawerProps {
@@ -55,6 +56,12 @@ const ADMIN_MENU_ITEMS: AdminMenuItem[] = [
     icon: 'shield-checkmark-outline',
   },
   {
+    id: 'adminNotifications',
+    label: 'Notifications',
+    subtitle: 'System alerts & verification updates',
+    icon: 'notifications-outline',
+  },
+  {
     id: 'adminAuditLogs',
     label: 'Audit Logs',
     subtitle: 'System security & admin trail',
@@ -76,16 +83,18 @@ export const AdminMenuDrawer: React.FC<AdminMenuDrawerProps> = ({
       visible={visible}
       transparent
       animationType="fade"
+      statusBarTranslucent
       onRequestClose={onClose}
     >
       <View style={styles.overlayRoot}>
         <Pressable
           style={styles.backdrop}
           onPress={onClose}
+          accessibilityRole="button"
           accessibilityLabel="Close admin navigation menu"
         />
 
-        <SafeAreaView style={styles.drawerPanel}>
+        <SafeAreaView style={styles.drawerPanel} accessibilityViewIsModal>
           <View style={styles.headerSection}>
             <View style={styles.headerTopRow}>
               <Image
@@ -99,6 +108,8 @@ export const AdminMenuDrawer: React.FC<AdminMenuDrawerProps> = ({
                 style={styles.closeButton}
                 onPress={onClose}
                 activeOpacity={0.75}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
                 accessibilityLabel="Close menu"
               >
                 <Ionicons name="close" size={21} color="#0f172a" />
@@ -150,6 +161,7 @@ export const AdminMenuDrawer: React.FC<AdminMenuDrawerProps> = ({
                   activeOpacity={0.78}
                   accessibilityRole="button"
                   accessibilityLabel={item.label}
+                  accessibilityState={{ selected: isActive }}
                 >
                   <View
                     style={[
@@ -254,9 +266,9 @@ const styles = StyleSheet.create({
   },
   logo: { width: 136, height: 34 },
   closeButton: {
-    width: 38,
-    height: 38,
-    borderRadius: 10,
+    width: 44,
+    height: 44,
+    borderRadius: 11,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
     borderColor: '#e2e8f0',

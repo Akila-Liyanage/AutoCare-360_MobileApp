@@ -203,6 +203,53 @@ export const StatusBadge: React.FC<{
   );
 };
 
+export const SkeletonCardList: React.FC<{
+  count?: number;
+  compact?: boolean;
+}> = ({ count = 2, compact = false }) => (
+  <View
+    style={styles.skeletonList}
+    accessible
+    accessibilityRole="progressbar"
+    accessibilityLabel="Loading content"
+  >
+    {Array.from({ length: count }).map((_, idx) => (
+      <View
+        key={idx}
+        style={[styles.skeletonCard, compact ? styles.skeletonCardCompact : null]}
+      >
+        <View style={styles.skeletonTopRow}>
+          <View style={[styles.skeletonCircle, compact ? styles.skeletonCircleCompact : null]} />
+          <View style={styles.skeletonTextCol}>
+            <View style={[styles.skeletonBar, { width: '58%', height: 12 }]} />
+            <View style={[styles.skeletonBarMuted, { width: '40%', height: 10 }]} />
+          </View>
+          <View style={[styles.skeletonPill]} />
+        </View>
+        {!compact ? (
+          <>
+            <View style={styles.skeletonDivider} />
+            <View style={styles.skeletonMetaRow}>
+              <View style={[styles.skeletonBarMuted, { width: '24%', height: 10 }]} />
+              <View style={[styles.skeletonBarMuted, { width: '24%', height: 10 }]} />
+              <View style={[styles.skeletonBarMuted, { width: '26%', height: 10 }]} />
+            </View>
+          </>
+        ) : null}
+      </View>
+    ))}
+  </View>
+);
+
+export const InlineRefreshBar: React.FC<{ label?: string }> = ({
+  label = 'Updating...',
+}) => (
+  <View style={styles.inlineRefreshBar} accessibilityLiveRegion="polite">
+    <ActivityIndicator size="small" color={UI_COLORS.primary} />
+    <Text style={styles.inlineRefreshText}>{label}</Text>
+  </View>
+);
+
 const styles = StyleSheet.create({
   stateCard: {
     backgroundColor: UI_COLORS.surface,
@@ -275,5 +322,79 @@ const styles = StyleSheet.create({
   badgeText: {
     fontSize: 11,
     fontWeight: '700',
+  },
+  skeletonList: {
+    gap: 10,
+  },
+  skeletonCard: {
+    backgroundColor: UI_COLORS.surface,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: UI_COLORS.border,
+    padding: 14,
+    gap: 10,
+  },
+  skeletonCardCompact: {
+    padding: 12,
+    gap: 8,
+  },
+  skeletonTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  skeletonCircle: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    backgroundColor: '#e2e8f0',
+  },
+  skeletonCircleCompact: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+  },
+  skeletonTextCol: {
+    flex: 1,
+    gap: 6,
+  },
+  skeletonBar: {
+    borderRadius: 6,
+    backgroundColor: '#e2e8f0',
+  },
+  skeletonBarMuted: {
+    borderRadius: 6,
+    backgroundColor: '#f1f5f9',
+  },
+  skeletonPill: {
+    width: 56,
+    height: 18,
+    borderRadius: 999,
+    backgroundColor: '#f1f5f9',
+  },
+  skeletonDivider: {
+    height: 1,
+    backgroundColor: '#f1f5f9',
+  },
+  skeletonMetaRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  inlineRefreshBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    backgroundColor: '#f1f5f9',
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    marginBottom: 10,
+  },
+  inlineRefreshText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: UI_COLORS.textMuted,
   },
 });

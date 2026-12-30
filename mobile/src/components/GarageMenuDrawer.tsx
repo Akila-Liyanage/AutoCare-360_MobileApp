@@ -19,7 +19,11 @@ export type GarageMenuDestination =
   | 'ocrReview'
   | 'quotation'
   | 'invoiceStep1'
+  | 'invoiceHistory'
   | 'garageExpenses'
+  | 'garageDocuments'
+  | 'garageSharing'
+  | 'garageAuditLogs'
   | 'garageProfile'
   | 'garageNotifications';
 
@@ -78,10 +82,34 @@ const GARAGE_MENU_ITEMS: GarageMenuItem[] = [
     icon: 'receipt-outline',
   },
   {
+    id: 'invoiceHistory',
+    label: 'Invoice History',
+    subtitle: 'Issued invoices, status & QR',
+    icon: 'albums-outline',
+  },
+  {
     id: 'garageExpenses',
     label: 'Workshop Expenses',
     subtitle: 'Log & track garage expenses',
     icon: 'wallet-outline',
+  },
+  {
+    id: 'garageDocuments',
+    label: 'Garage Documents',
+    subtitle: 'Service attachments & records',
+    icon: 'folder-open-outline',
+  },
+  {
+    id: 'garageSharing',
+    label: 'Shared Passports',
+    subtitle: 'Active share links & revocation',
+    icon: 'share-social-outline',
+  },
+  {
+    id: 'garageAuditLogs',
+    label: 'Audit Logs',
+    subtitle: 'Workshop activity & security trail',
+    icon: 'shield-checkmark-outline',
   },
   {
     id: 'garageProfile',
@@ -124,9 +152,18 @@ function resolveActiveGarageMenuGroup(
   if (activeScreen === 'invoiceStep1' || activeScreen === 'invoiceStep2') {
     return 'invoiceStep1';
   }
+  if (activeScreen === 'invoiceHistory') return 'invoiceHistory';
   if (activeScreen === 'garageExpenses') return 'garageExpenses';
+  if (activeScreen === 'garageDocuments') return 'garageDocuments';
+  if (activeScreen === 'garageSharing') return 'garageSharing';
+  if (activeScreen === 'garageAuditLogs') return 'garageAuditLogs';
   if (activeScreen === 'garageProfile') return 'garageProfile';
-  if (activeScreen === 'garageNotifications') return 'garageNotifications';
+  if (
+    activeScreen === 'garageNotifications' ||
+    activeScreen === 'garageNotificationSettings'
+  ) {
+    return 'garageNotifications';
+  }
   return null;
 }
 
@@ -146,16 +183,18 @@ export const GarageMenuDrawer: React.FC<GarageMenuDrawerProps> = ({
       visible={visible}
       transparent
       animationType="fade"
+      statusBarTranslucent
       onRequestClose={onClose}
     >
       <View style={styles.overlayRoot}>
         <Pressable
           style={styles.backdrop}
           onPress={onClose}
+          accessibilityRole="button"
           accessibilityLabel="Close garage navigation menu"
         />
 
-        <SafeAreaView style={styles.drawerPanel}>
+        <SafeAreaView style={styles.drawerPanel} accessibilityViewIsModal>
           {/* DRAWER HEADER */}
           <View style={styles.headerSection}>
             <View style={styles.headerTopRow}>
@@ -171,6 +210,8 @@ export const GarageMenuDrawer: React.FC<GarageMenuDrawerProps> = ({
                 style={styles.closeButton}
                 onPress={onClose}
                 activeOpacity={0.75}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
                 accessibilityLabel="Close menu"
               >
                 <Ionicons name="close" size={21} color="#0f172a" />
@@ -219,6 +260,7 @@ export const GarageMenuDrawer: React.FC<GarageMenuDrawerProps> = ({
                   activeOpacity={0.78}
                   accessibilityRole="button"
                   accessibilityLabel={item.label}
+                  accessibilityState={{ selected: isActive }}
                 >
                   <View
                     style={[
@@ -327,9 +369,9 @@ const styles = StyleSheet.create({
     height: 34,
   },
   closeButton: {
-    width: 38,
-    height: 38,
-    borderRadius: 10,
+    width: 44,
+    height: 44,
+    borderRadius: 11,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
     borderColor: '#e2e8f0',

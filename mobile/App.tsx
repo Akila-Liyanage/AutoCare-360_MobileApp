@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AppState,
   StyleSheet,
   View,
   ActivityIndicator,
@@ -8,14 +9,10 @@ import {
   TouchableOpacity,
   BackHandler,
 } from 'react-native';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { AuthProvider, useAuth } from './src/context/AuthContext';
-import { LoginScreen } from './src/screens/LoginScreen';
-import { RegisterScreen } from './src/screens/RegisterScreen';
-import { ForgotPasswordScreen } from './src/screens/ForgotPasswordScreen';
-import { VerifyCodeScreen } from './src/screens/VerifyCodeScreen';
-import { ResetPasswordScreen } from './src/screens/ResetPasswordScreen';
+import { AuthStack } from './src/navigation/AuthStack';
 import { OwnerHomeScreen } from './src/screens/OwnerHomeScreen';
 import { VehicleItem, VehiclesScreen } from './src/screens/VehiclesScreen';
 import { AddVehicleScreen } from './src/screens/AddVehicleScreen';
@@ -28,9 +25,16 @@ import { TransferVehicleRecordsScreen } from './src/screens/TransferVehicleRecor
 import { ExpenseTrackingScreen } from './src/screens/ExpenseTrackingScreen';
 import { ItemizedExpenseLedgerScreen } from './src/screens/ItemizedExpenseLedgerScreen';
 import { AddExpenseScreen } from './src/screens/AddExpenseScreen';
+import { VehicleDocumentsScreen } from './src/screens/VehicleDocumentsScreen';
 import { OwnerQuotationsScreen } from './src/screens/OwnerQuotationsScreen';
-import { ShareLink, vehicleToVehicleItem } from './src/types/domain.types';
+import {
+  Expense,
+  ShareLink,
+  ShareLinkCreateResult,
+  vehicleToVehicleItem,
+} from './src/types/domain.types';
 import { vehiclesService } from './src/services/vehicles.service';
+import { notificationsService } from './src/services/notifications.service';
 import { SecureSharingHubScreen } from './src/screens/SecureSharingHubScreen';
 import {
   SecureLinkRecipientScreen,
@@ -76,6 +80,7 @@ import { SourcesUpdatesScreen } from './src/screens/SourcesUpdatesScreen';
 import { UpcomingMaintenanceScreen } from './src/screens/UpcomingMaintenanceScreen';
 import { RecommendationsScreen } from './src/screens/RecommendationsScreen';
 import { NotificationsScreen } from './src/screens/NotificationsScreen';
+import { NotificationSettingsScreen } from './src/screens/NotificationSettingsScreen';
 import {
   CreateNotificationScreen,
   NotificationDraftData,
@@ -90,8 +95,12 @@ import {
 import { AdminDashboardScreen } from './src/screens/AdminDashboardScreen';
 import { AdminUsersScreen } from './src/screens/AdminUsersScreen';
 import { AdminGarageVerificationScreen } from './src/screens/AdminGarageVerificationScreen';
+import { AdminNotificationsScreen } from './src/screens/AdminNotificationsScreen';
 import { AdminAuditLogsScreen } from './src/screens/AdminAuditLogsScreen';
 import { GarageOverviewScreen } from './src/screens/GarageOverviewScreen';
+import { GarageDocumentsScreen } from './src/screens/GarageDocumentsScreen';
+import { GarageSharingScreen } from './src/screens/GarageSharingScreen';
+import { GarageAuditLogsScreen } from './src/screens/GarageAuditLogsScreen';
 import {
   buildGarageProfileFromUser,
   DEFAULT_GARAGE_PROFILE,
@@ -142,8 +151,10 @@ import {
   InvoiceStep2Data,
   PreparedInvoice,
 } from './src/screens/GenerateInvoiceStep2Screen';
+import { GarageInvoiceHistoryScreen } from './src/screens/GarageInvoiceHistoryScreen';
 import { GarageNotificationsScreen } from './src/screens/GarageNotificationsScreen';
 import { LogoutConfirmation } from './src/components/LogoutConfirmation';
+import { AppErrorBoundary } from './src/components/AppErrorBoundary';
 import { OwnerMenuDrawer } from './src/components/OwnerMenuDrawer';
 import { GarageMenuDrawer } from './src/components/GarageMenuDrawer';
 import {
@@ -151,7 +162,6 @@ import {
   AdminMenuDrawer,
 } from './src/components/AdminMenuDrawer';
 
-type AuthScreen = 'login' | 'register' | 'forgotPassword' | 'verifyCode' | 'resetPassword';
 type OwnerScreen =
   | 'home'
   | 'vehicles'
@@ -190,7 +200,10 @@ type OwnerScreen =
   | 'expenseTracking'
   | 'itemizedExpenseLedger'
   | 'addExpense'
+  | 'editExpense'
+  | 'vehicleDocuments'
   | 'notifications'
+  | 'notificationSettings'
   | 'createNotification'
   | 'profile'
   | 'editProfile';
@@ -198,11 +211,15 @@ type GarageScreen =
   | 'overview'
   | 'garageProfile'
   | 'garageNotifications'
+  | 'garageNotificationSettings'
   | 'vehicleRecords'
   | 'vehiclePassport'
   | 'vehicleServiceHistory'
   | 'ownershipInfo'
   | 'garageExpenses'
+  | 'garageDocuments'
+  | 'garageSharing'
+  | 'garageAuditLogs'
   | 'serviceRecordDetail'
   | 'ocrReview'
   | 'maintenanceStep1'
@@ -210,14 +227,14 @@ type GarageScreen =
   | 'maintenanceStep3'
   | 'quotation'
   | 'invoiceStep1'
-  | 'invoiceStep2';
+  | 'invoiceStep2'
+  | 'invoiceHistory';
 
 type GarageNotificationsOrigin = Exclude<GarageScreen, 'garageNotifications'>;
 type AdminScreen = AdminMenuDestination;
 
-function MainNavigator() {
-  const { user, isAuthenticated, isLoading, logout, updateProfile } = useAuth();
-  const [currentScreen, setCurrentScreen] = useState<AuthScreen>('login');
+function AuthenticatedRoleNavigator() {
+  const { user, logout, updateProfile } = useAuth();
   const [ownerScreen, setOwnerScreen] = useState<OwnerScreen>('home');
   const [garageScreen, setGarageScreen] = useState<GarageScreen>('overview');
   const [garageProfile, setGarageProfile] = useState<GarageProfileData>(
@@ -258,23 +275,38 @@ function MainNavigator() {
   const [selectedShareLink, setSelectedShareLink] = useState<ShareLink | null>(null);
   const [editVehicleOrigin, setEditVehicleOrigin] = useState<'viewVehicle' | 'transferVehicleRecords'>('viewVehicle');
   const [manualServiceOrigin, setManualServiceOrigin] = useState<'records' | 'maintenanceHistory' | 'viewVehicle'>('records');
+  const [qrImportOrigin, setQrImportOrigin] = useState<'records' | 'maintenanceHistory' | 'viewVehicle'>('records');
+  const [notificationSettingsOrigin, setNotificationSettingsOrigin] = useState<'notifications' | 'profile'>('notifications');
+  const [garageNotificationSettingsOrigin, setGarageNotificationSettingsOrigin] = useState<'garageNotifications' | 'garageProfile'>('garageNotifications');
   const [addExpenseOrigin, setAddExpenseOrigin] = useState<'expenseTracking' | 'itemizedExpenseLedger'>('expenseTracking');
+  const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
+  const [vehicleDocumentsOrigin, setVehicleDocumentsOrigin] = useState<'viewVehicle' | 'records' | 'home'>('records');
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState<number>(0);
+  const unreadInFlightRef = useRef<boolean>(false);
   const [notificationDraft, setNotificationDraft] = useState<NotificationDraftData | null>(null);
   const [secureLinkStep1Draft, setSecureLinkStep1Draft] =
     useState<SecureLinkStep1Data | null>(null);
   const [secureLinkStep2Draft, setSecureLinkStep2Draft] =
     useState<SecureLinkStep2Data | null>(null);
+  const [createdSecureLink, setCreatedSecureLink] =
+    useState<ShareLinkCreateResult | null>(null);
   const [qrConfigDraft, setQrConfigDraft] = useState<QrConfigData | null>(null);
+  const [createdQrShare, setCreatedQrShare] =
+    useState<ShareLinkCreateResult | null>(null);
   const [accessLevelStep1Draft, setAccessLevelStep1Draft] =
     useState<AccessLevelStep1Data | null>(null);
   const [selectedRecordsStep2Draft, setSelectedRecordsStep2Draft] =
     useState<SelectedRecordsStep2Data | null>(null);
-  const [, setAccessPermissionPreparedLocally] = useState<boolean>(false);
+  const [createdAccessShare, setCreatedAccessShare] =
+    useState<ShareLinkCreateResult | null>(null);
   const [protectedViewingStep1Draft, setProtectedViewingStep1Draft] =
     useState<ProtectedViewingStep1Data | null>(null);
   const [protectedViewingStep2Draft, setProtectedViewingStep2Draft] =
     useState<ProtectedViewingStep2Data | null>(null);
-  const [, setProtectedViewingPreparedLocally] = useState<boolean>(false);
+  const [createdProtectedShare, setCreatedProtectedShare] =
+    useState<ShareLinkCreateResult | null>(null);
+  const [protectedViewerLiveToken, setProtectedViewerLiveToken] =
+    useState<string | null>(null);
   const [maintenanceForecastOrigin, setMaintenanceForecastOrigin] =
     useState<'healthPassport' | 'healthMetrics'>('healthPassport');
   const [whyThisScoreOrigin, setWhyThisScoreOrigin] =
@@ -294,14 +326,26 @@ function MainNavigator() {
   const [showLogout, setShowLogout] = useState<boolean>(false);
   const [isLoggingOut, setIsLoggingOut] = useState<boolean>(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
-  const [prefilledEmail, setPrefilledEmail] = useState<string>('');
-  const [loginSuccessNotice, setLoginSuccessNotice] = useState<string | null>(null);
-  const [recoveryIdentifier, setRecoveryIdentifier] = useState<string>('');
-  const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
-  const [recoveryDevCode, setRecoveryDevCode] = useState<string | null>(null);
-  const [recoveryResetToken, setRecoveryResetToken] = useState<string>('');
 
-  // Hydrate Owner & Garage profiles + initial Owner vehicle list from authenticated AuthContext user
+  const handleVehiclesLoaded = useCallback((loaded: VehicleItem[]) => {
+    setVehicles(loaded);
+    setSelectedVehicle((prev) =>
+      prev ? loaded.find((v) => v.id === prev.id) ?? loaded[0] ?? null : loaded[0] ?? null
+    );
+  }, []);
+
+  const handleVehicleUpdated = useCallback((updated: VehicleItem) => {
+    setSelectedVehicle(updated);
+    setVehicles((prev) =>
+      prev.map((v) => (v.id === updated.id ? updated : v))
+    );
+  }, []);
+
+  const handleGarageVehiclesLoaded = useCallback((list: GarageVehicleRecord[]) => {
+    setGarageVehicles(list);
+  }, []);
+
+  // Hydrate Owner & Garage profiles when authenticated user changes (no network fetch here)
   useEffect(() => {
     if (!user) {
       setOwnerProfile(DEFAULT_OWNER_PROFILE);
@@ -309,32 +353,81 @@ function MainNavigator() {
       setVehicles([]);
       setSelectedVehicle(null);
       setSelectedShareLink(null);
+      setEditingExpense(null);
+      setCreatedSecureLink(null);
+      setCreatedQrShare(null);
+      setCreatedAccessShare(null);
+      setCreatedProtectedShare(null);
+      setProtectedViewerLiveToken(null);
       return;
     }
 
     if (user.role === 'owner') {
       setOwnerProfile(buildOwnerProfileFromUser(user));
-      let active = true;
-      vehiclesService
-        .getVehicles()
-        .then((list) => {
-          if (!active) return;
-          const mapped = list.map(vehicleToVehicleItem);
-          setVehicles(mapped);
-          setSelectedVehicle((prev) =>
-            prev ? mapped.find((v) => v.id === prev.id) ?? mapped[0] ?? null : mapped[0] ?? null
-          );
-        })
-        .catch(() => {
-          // Individual screens handle loading/error/retry states
-        });
-      return () => {
-        active = false;
-      };
     } else if (user.role === 'garage') {
       setGarageProfile(buildGarageProfileFromUser(user));
     }
   }, [user]);
+
+  // Pre-warm Owner vehicles ONCE per authenticated owner session (not on profile edits/rerenders)
+  useEffect(() => {
+    if (!user?.id || user.role !== 'owner') {
+      return;
+    }
+    let active = true;
+    vehiclesService
+      .getVehicles()
+      .then((list) => {
+        if (!active) return;
+        handleVehiclesLoaded(list.map(vehicleToVehicleItem));
+      })
+      .catch(() => {
+        // Individual screens handle loading/error/retry states
+      });
+    return () => {
+      active = false;
+    };
+  }, [user?.id, user?.role, handleVehiclesLoaded]);
+
+  // Lightweight live unread notification count fetch (session start + foreground resume; no polling)
+  const refreshUnreadCount = useCallback(async () => {
+    if (
+      !user?.id ||
+      (user.role !== 'owner' && user.role !== 'garage' && user.role !== 'admin')
+    ) {
+      setUnreadNotificationsCount(0);
+      return;
+    }
+    if (unreadInFlightRef.current) return;
+    unreadInFlightRef.current = true;
+    try {
+      const count = await notificationsService.getUnreadCount();
+      setUnreadNotificationsCount(count);
+    } catch {
+      // Non-blocking: notification screens will refresh count on entry
+    } finally {
+      unreadInFlightRef.current = false;
+    }
+  }, [user?.id, user?.role]);
+
+  useEffect(() => {
+    refreshUnreadCount();
+  }, [refreshUnreadCount]);
+
+  useEffect(() => {
+    if (
+      !user?.id ||
+      (user.role !== 'owner' && user.role !== 'garage' && user.role !== 'admin')
+    ) {
+      return;
+    }
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        refreshUnreadCount();
+      }
+    });
+    return () => sub.remove();
+  }, [user?.id, user?.role, refreshUnreadCount]);
 
   const handleConfirmLogout = async () => {
     setIsLoggingOut(true);
@@ -345,13 +438,16 @@ function MainNavigator() {
       setOwnerScreen('home');
       setSecureLinkStep1Draft(null);
       setSecureLinkStep2Draft(null);
+      setCreatedSecureLink(null);
       setQrConfigDraft(null);
+      setCreatedQrShare(null);
       setAccessLevelStep1Draft(null);
       setSelectedRecordsStep2Draft(null);
-      setAccessPermissionPreparedLocally(false);
+      setCreatedAccessShare(null);
       setProtectedViewingStep1Draft(null);
       setProtectedViewingStep2Draft(null);
-      setProtectedViewingPreparedLocally(false);
+      setCreatedProtectedShare(null);
+      setProtectedViewerLiveToken(null);
       setMaintenanceForecastOrigin('healthPassport');
       setWhyThisScoreOrigin('trustScoreTrend');
       setSourcesUpdatesOrigin('whyThisScore');
@@ -363,11 +459,17 @@ function MainNavigator() {
       setAdminScreen('adminDashboard');
       setGarageNotificationsOrigin('overview');
       setGarageScreen('overview');
+      setUnreadNotificationsCount(0);
+      setQrImportOrigin('records');
+      setNotificationSettingsOrigin('notifications');
+      setGarageNotificationSettingsOrigin('garageNotifications');
       setOwnerProfile(DEFAULT_OWNER_PROFILE);
       setGarageProfile(DEFAULT_GARAGE_PROFILE);
       setVehicles([]);
       setSelectedVehicle(null);
       setSelectedShareLink(null);
+      setEditingExpense(null);
+      setVehicleDocumentsOrigin('records');
       setNotificationDraft(null);
       setGarageVehicles([]);
       setSelectedGarageVehicle(null);
@@ -384,12 +486,6 @@ function MainNavigator() {
       setInvoiceStep1Draft(null);
       setInvoiceStep2Draft(null);
       setPreparedInvoice(null);
-      setRecoveryIdentifier('');
-      setRecoveryNotice(null);
-      setRecoveryDevCode(null);
-      setRecoveryResetToken('');
-      setLoginSuccessNotice(null);
-      setCurrentScreen('login');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Unable to log out. Please try again.';
       setLogoutError(msg);
@@ -425,24 +521,7 @@ function MainNavigator() {
         return true;
       }
 
-      if (!isAuthenticated) {
-        if (currentScreen === 'resetPassword') {
-          setCurrentScreen('verifyCode');
-          return true;
-        }
-        if (currentScreen === 'verifyCode') {
-          setRecoveryResetToken('');
-          setCurrentScreen('forgotPassword');
-          return true;
-        }
-        if (currentScreen === 'forgotPassword' || currentScreen === 'register') {
-          setCurrentScreen('login');
-          return true;
-        }
-        return false;
-      }
-
-      const activeRole = user?.role || 'owner';
+      const activeRole = user?.role;
 
       if (activeRole === 'owner') {
         if (ownerScreen === 'home') return false;
@@ -466,6 +545,13 @@ function MainNavigator() {
           case 'addExpense':
             setOwnerScreen(addExpenseOrigin);
             return true;
+          case 'editExpense':
+            setEditingExpense(null);
+            setOwnerScreen('itemizedExpenseLedger');
+            return true;
+          case 'vehicleDocuments':
+            setOwnerScreen(vehicleDocumentsOrigin);
+            return true;
           case 'maintenanceHistory':
             setOwnerScreen(
               maintenanceHistoryOrigin === 'viewVehicle' ? 'viewVehicle' : 'records'
@@ -485,8 +571,11 @@ function MainNavigator() {
           case 'createNotification':
             setOwnerScreen('notifications');
             return true;
+          case 'notificationSettings':
+            setOwnerScreen(notificationSettingsOrigin);
+            return true;
           case 'ownerQrImport':
-            setOwnerScreen('records');
+            setOwnerScreen(qrImportOrigin);
             return true;
           case 'secureLinkRecipient':
           case 'qrConfigure':
@@ -498,10 +587,10 @@ function MainNavigator() {
             setOwnerScreen('secureLinkRecipient');
             return true;
           case 'secureLinkReady':
-            setOwnerScreen(selectedShareLink ? 'sharingHub' : 'secureLinkProtection');
+            setOwnerScreen('sharingHub');
             return true;
           case 'qrReady':
-            setOwnerScreen(selectedShareLink ? 'sharingHub' : 'qrConfigure');
+            setOwnerScreen('sharingHub');
             return true;
           case 'selectedRecords':
             setOwnerScreen('accessLevel');
@@ -510,7 +599,7 @@ function MainNavigator() {
             setOwnerScreen('selectedRecords');
             return true;
           case 'accessGranted':
-            setOwnerScreen('reviewPermission');
+            setOwnerScreen('sharingHub');
             return true;
           case 'protectedViewingSetup':
             setOwnerScreen('protectedSharingOverview');
@@ -519,10 +608,15 @@ function MainNavigator() {
             setOwnerScreen('protectedViewingSetup');
             return true;
           case 'protectedPassportViewer':
-            setOwnerScreen('dataVisibility');
+            if (protectedViewerLiveToken) {
+              setProtectedViewerLiveToken(null);
+              setOwnerScreen('protectedAccessReady');
+            } else {
+              setOwnerScreen('dataVisibility');
+            }
             return true;
           case 'protectedAccessReady':
-            setOwnerScreen('protectedPassportViewer');
+            setOwnerScreen('protectedSharingOverview');
             return true;
           case 'sharingHub':
             setOwnerScreen(selectedVehicle ? 'viewVehicle' : 'vehicles');
@@ -557,6 +651,12 @@ function MainNavigator() {
         switch (garageScreen) {
           case 'garageNotifications':
             setGarageScreen(garageNotificationsOrigin);
+            return true;
+          case 'garageNotificationSettings':
+            setGarageScreen(garageNotificationSettingsOrigin);
+            return true;
+          case 'invoiceHistory':
+            setGarageScreen('overview');
             return true;
           case 'invoiceStep2':
             setGarageScreen('invoiceStep1');
@@ -606,8 +706,6 @@ function MainNavigator() {
     ownerMenuVisible,
     garageMenuVisible,
     adminMenuVisible,
-    isAuthenticated,
-    currentScreen,
     user?.role,
     ownerScreen,
     garageScreen,
@@ -615,39 +713,30 @@ function MainNavigator() {
     editVehicleOrigin,
     manualServiceOrigin,
     addExpenseOrigin,
+    vehicleDocumentsOrigin,
     maintenanceHistoryOrigin,
     expenseTrackingOrigin,
     selectedVehicle,
     selectedShareLink,
+    protectedViewerLiveToken,
     maintenanceForecastOrigin,
     whyThisScoreOrigin,
     sourcesUpdatesOrigin,
     garageNotificationsOrigin,
     garageServiceRecordOrigin,
+    qrImportOrigin,
+    notificationSettingsOrigin,
+    garageNotificationSettingsOrigin,
   ]);
 
-  if (isLoading) {
-    return (
-      <View style={styles.loadingContainer}>
-        <Image
-          source={require('./assets/autocare-logo.png')}
-          style={styles.loadingLogo}
-          resizeMode="contain"
-        />
-        <ActivityIndicator size="large" color="#0056A2" />
-        <Text style={styles.loadingText}>Initializing AutoCare 360...</Text>
-      </View>
-    );
-  }
-
-  if (isAuthenticated) {
-    const role = user?.role || 'owner';
-    if (role === 'owner') {
+  const role = user?.role;
+  if (role === 'owner') {
       const renderOwnerScreen = (): React.ReactNode => {
       if (ownerScreen === 'editProfile') {
         return (
           <EditProfileScreen
             initialProfile={ownerProfile}
+            unreadNotificationsCount={unreadNotificationsCount}
             onBack={() => setOwnerScreen('profile')}
             onCancel={() => setOwnerScreen('profile')}
             onSave={async (updatedProfile) => {
@@ -683,6 +772,7 @@ function MainNavigator() {
             mode="edit"
             initialVehicle={selectedVehicle}
             ownerProfile={ownerProfile}
+            unreadNotificationsCount={unreadNotificationsCount}
             onBack={() => setOwnerScreen(editVehicleOrigin)}
             onCancel={() => setOwnerScreen(editVehicleOrigin)}
             onSave={(updatedVehicle) => {
@@ -706,6 +796,7 @@ function MainNavigator() {
           <AddVehicleScreen
             mode="create"
             ownerProfile={ownerProfile}
+            unreadNotificationsCount={unreadNotificationsCount}
             onBack={() => setOwnerScreen('vehicles')}
             onCancel={() => setOwnerScreen('vehicles')}
             onSave={(newVehicle) => {
@@ -752,13 +843,56 @@ function MainNavigator() {
           />
         );
       }
+      if (ownerScreen === 'editExpense') {
+        return (
+          <AddExpenseScreen
+            mode="edit"
+            initialExpense={editingExpense}
+            selectedVehicle={selectedVehicle}
+            vehicles={vehicles}
+            unreadNotificationsCount={unreadNotificationsCount}
+            onBack={() => {
+              setEditingExpense(null);
+              setOwnerScreen('itemizedExpenseLedger');
+            }}
+            onSuccess={() => {
+              setEditingExpense(null);
+              setOwnerScreen('itemizedExpenseLedger');
+            }}
+            onHomePress={() => setOwnerScreen('home')}
+            onVehiclesPress={() => setOwnerScreen('vehicles')}
+            onRecordsPress={() => setOwnerScreen('records')}
+            onProfilePress={() => setOwnerScreen('profile')}
+            onNotificationsPress={() => setOwnerScreen('notifications')}
+            onMenuPress={() => setOwnerMenuVisible(true)}
+          />
+        );
+      }
       if (ownerScreen === 'addExpense') {
         return (
           <AddExpenseScreen
+            mode="create"
             selectedVehicle={selectedVehicle}
             vehicles={vehicles}
+            unreadNotificationsCount={unreadNotificationsCount}
             onBack={() => setOwnerScreen(addExpenseOrigin)}
             onSuccess={() => setOwnerScreen(addExpenseOrigin)}
+            onHomePress={() => setOwnerScreen('home')}
+            onVehiclesPress={() => setOwnerScreen('vehicles')}
+            onRecordsPress={() => setOwnerScreen('records')}
+            onProfilePress={() => setOwnerScreen('profile')}
+            onNotificationsPress={() => setOwnerScreen('notifications')}
+            onMenuPress={() => setOwnerMenuVisible(true)}
+          />
+        );
+      }
+      if (ownerScreen === 'vehicleDocuments') {
+        return (
+          <VehicleDocumentsScreen
+            vehicle={selectedVehicle}
+            vehicles={vehicles}
+            unreadNotificationsCount={unreadNotificationsCount}
+            onBack={() => setOwnerScreen(vehicleDocumentsOrigin)}
             onHomePress={() => setOwnerScreen('home')}
             onVehiclesPress={() => setOwnerScreen('vehicles')}
             onRecordsPress={() => setOwnerScreen('records')}
@@ -920,11 +1054,29 @@ function MainNavigator() {
       if (ownerScreen === 'protectedAccessReady') {
         return (
           <ProtectedAccessReadyScreen
-            step1Data={protectedViewingStep1Draft}
-            step2Data={protectedViewingStep2Draft}
-            onBackPress={() => setOwnerScreen('protectedPassportViewer')}
-            onDonePress={() => setOwnerScreen('protectedSharingOverview')}
-            onViewPassportPress={() => setOwnerScreen('protectedPassportViewer')}
+            shareLink={createdProtectedShare?.shareLink}
+            rawToken={createdProtectedShare?.rawToken}
+            vehicleLabelFallback={protectedViewingStep1Draft?.vehicle}
+            unreadNotificationsCount={unreadNotificationsCount}
+            onLinkUpdated={(updated) =>
+              setCreatedProtectedShare((prev) =>
+                prev ? { ...prev, shareLink: updated } : { shareLink: updated, rawToken: '' }
+              )
+            }
+            onBackPress={() => {
+              setProtectedViewerLiveToken(null);
+              setOwnerScreen('protectedSharingOverview');
+            }}
+            onDonePress={() => {
+              setProtectedViewerLiveToken(null);
+              setOwnerScreen('protectedSharingOverview');
+            }}
+            onViewPassportPress={() => {
+              if (createdProtectedShare?.rawToken) {
+                setProtectedViewerLiveToken(createdProtectedShare.rawToken);
+                setOwnerScreen('protectedPassportViewer');
+              }
+            }}
             onHomePress={() => setOwnerScreen('home')}
             onVehiclesPress={() => setOwnerScreen('vehicles')}
             onSharingPress={() => setOwnerScreen('sharingHub')}
@@ -939,10 +1091,20 @@ function MainNavigator() {
           <ProtectedPassportViewerScreen
             step1Data={protectedViewingStep1Draft}
             step2Data={protectedViewingStep2Draft}
-            onBackPress={() => setOwnerScreen('dataVisibility')}
+            liveRawToken={protectedViewerLiveToken}
+            unreadNotificationsCount={unreadNotificationsCount}
+            onBackPress={() => {
+              if (protectedViewerLiveToken) {
+                setProtectedViewerLiveToken(null);
+                setOwnerScreen('protectedAccessReady');
+              } else {
+                setOwnerScreen('dataVisibility');
+              }
+            }}
             onEditVisibilityPress={() => setOwnerScreen('dataVisibility')}
-            onContinuePress={() => {
-              setProtectedViewingPreparedLocally(true);
+            onContinuePress={(created) => {
+              setCreatedProtectedShare(created);
+              setProtectedViewerLiveToken(null);
               setOwnerScreen('protectedAccessReady');
             }}
             onHomePress={() => setOwnerScreen('home')}
@@ -958,6 +1120,7 @@ function MainNavigator() {
         return (
           <DataVisibilityScreen
             step1Data={protectedViewingStep1Draft}
+            unreadNotificationsCount={unreadNotificationsCount}
             initialDraft={protectedViewingStep2Draft}
             onBackPress={(draft) => {
               setProtectedViewingStep2Draft(draft);
@@ -966,6 +1129,7 @@ function MainNavigator() {
             onSaveDraftPress={(draft) => setProtectedViewingStep2Draft(draft)}
             onContinuePress={(data) => {
               setProtectedViewingStep2Draft(data);
+              setProtectedViewerLiveToken(null);
               setOwnerScreen('protectedPassportViewer');
             }}
             onHomePress={() => setOwnerScreen('home')}
@@ -982,7 +1146,9 @@ function MainNavigator() {
           <ProtectedViewingSetupScreen
             selectedVehicle={selectedVehicle}
             vehicles={vehicles}
+            unreadNotificationsCount={unreadNotificationsCount}
             initialDraft={protectedViewingStep1Draft}
+            onVehiclesLoaded={handleVehiclesLoaded}
             onBackPress={(draft) => {
               setProtectedViewingStep1Draft(draft);
               setOwnerScreen('protectedSharingOverview');
@@ -1004,14 +1170,18 @@ function MainNavigator() {
       if (ownerScreen === 'protectedSharingOverview') {
         return (
           <ProtectedSharingOverviewScreen
+            unreadNotificationsCount={unreadNotificationsCount}
             onBackPress={() => setOwnerScreen('sharingHub')}
             onViewSharingHubPress={() => setOwnerScreen('sharingHub')}
-            onSetupProtectedViewingPress={() =>
-              setOwnerScreen('protectedViewingSetup')
-            }
-            onActiveProtectedAccessPress={() =>
-              setOwnerScreen('protectedAccessReady')
-            }
+            onSetupProtectedViewingPress={() => {
+              setProtectedViewerLiveToken(null);
+              setOwnerScreen('protectedViewingSetup');
+            }}
+            onActiveProtectedAccessPress={(link) => {
+              setCreatedProtectedShare({ shareLink: link, rawToken: '' });
+              setProtectedViewerLiveToken(null);
+              setOwnerScreen('protectedAccessReady');
+            }}
             onHomePress={() => setOwnerScreen('home')}
             onVehiclesPress={() => setOwnerScreen('vehicles')}
             onSharingPress={() => setOwnerScreen('sharingHub')}
@@ -1024,11 +1194,17 @@ function MainNavigator() {
       if (ownerScreen === 'accessGranted') {
         return (
           <AccessGrantedScreen
-            step1Data={accessLevelStep1Draft}
-            step2Data={selectedRecordsStep2Draft}
-            onBackPress={() => setOwnerScreen('reviewPermission')}
+            shareLink={createdAccessShare?.shareLink}
+            rawToken={createdAccessShare?.rawToken}
+            vehicleLabelFallback={accessLevelStep1Draft?.vehicle}
+            unreadNotificationsCount={unreadNotificationsCount}
+            onLinkUpdated={(updated) =>
+              setCreatedAccessShare((prev) =>
+                prev ? { ...prev, shareLink: updated } : { shareLink: updated, rawToken: '' }
+              )
+            }
+            onBackPress={() => setOwnerScreen('sharingHub')}
             onDonePress={() => setOwnerScreen('sharingHub')}
-            onViewDetailsPress={() => setOwnerScreen('reviewPermission')}
             onHomePress={() => setOwnerScreen('home')}
             onVehiclesPress={() => setOwnerScreen('vehicles')}
             onSharingPress={() => setOwnerScreen('sharingHub')}
@@ -1043,11 +1219,12 @@ function MainNavigator() {
           <ReviewPermissionScreen
             step1Data={accessLevelStep1Draft}
             step2Data={selectedRecordsStep2Draft}
+            unreadNotificationsCount={unreadNotificationsCount}
             onBackPress={() => setOwnerScreen('selectedRecords')}
             onEditAccessLevelPress={() => setOwnerScreen('accessLevel')}
             onEditSelectedRecordsPress={() => setOwnerScreen('selectedRecords')}
-            onGrantAccessPress={() => {
-              setAccessPermissionPreparedLocally(true);
+            onGrantAccessPress={(created) => {
+              setCreatedAccessShare(created);
               setOwnerScreen('accessGranted');
             }}
             onHomePress={() => setOwnerScreen('home')}
@@ -1063,6 +1240,7 @@ function MainNavigator() {
         return (
           <SelectedRecordsScreen
             step1Data={accessLevelStep1Draft}
+            unreadNotificationsCount={unreadNotificationsCount}
             initialDraft={selectedRecordsStep2Draft}
             onBackPress={(draft) => {
               setSelectedRecordsStep2Draft(draft);
@@ -1087,7 +1265,9 @@ function MainNavigator() {
           <AccessLevelScreen
             selectedVehicle={selectedVehicle}
             vehicles={vehicles}
+            unreadNotificationsCount={unreadNotificationsCount}
             initialDraft={accessLevelStep1Draft}
+            onVehiclesLoaded={handleVehiclesLoaded}
             onBackPress={(draft) => {
               setAccessLevelStep1Draft(draft);
               setOwnerScreen('sharingHub');
@@ -1110,10 +1290,21 @@ function MainNavigator() {
         return (
           <QrReadyScreen
             selectedVehicle={selectedVehicle}
-            vehicles={vehicles}
             qrConfig={qrConfigDraft}
+            createdResult={createdQrShare}
             existingLink={selectedShareLink}
-            onBackPress={() => setOwnerScreen(selectedShareLink ? 'sharingHub' : 'qrConfigure')}
+            unreadNotificationsCount={unreadNotificationsCount}
+            onLinkUpdated={(updated) => {
+              if (selectedShareLink?._id === updated._id) {
+                setSelectedShareLink(updated);
+              }
+              setCreatedQrShare((prev) =>
+                prev && prev.shareLink._id === updated._id
+                  ? { ...prev, shareLink: updated }
+                  : prev
+              );
+            }}
+            onBackPress={() => setOwnerScreen('sharingHub')}
             onDonePress={() => {
               setSelectedShareLink(null);
               setOwnerScreen('sharingHub');
@@ -1132,15 +1323,18 @@ function MainNavigator() {
           <QrConfigureScreen
             selectedVehicle={selectedVehicle}
             vehicles={vehicles}
+            unreadNotificationsCount={unreadNotificationsCount}
             initialDraft={qrConfigDraft}
+            onVehiclesLoaded={handleVehiclesLoaded}
             onBackPress={(draft) => {
               setQrConfigDraft(draft);
               setOwnerScreen('sharingHub');
             }}
             onSaveDraftPress={(draft) => setQrConfigDraft(draft)}
-            onContinuePress={(data) => {
+            onContinuePress={(data, created) => {
               setQrConfigDraft(data);
               setSelectedShareLink(null);
+              setCreatedQrShare(created);
               setOwnerScreen('qrReady');
             }}
             onHomePress={() => setOwnerScreen('home')}
@@ -1156,13 +1350,22 @@ function MainNavigator() {
         return (
           <SecureLinkReadyScreen
             selectedVehicle={selectedVehicle}
-            vehicles={vehicles}
             step1Data={secureLinkStep1Draft}
             step2Data={secureLinkStep2Draft}
+            createdResult={createdSecureLink}
             existingLink={selectedShareLink}
-            onBackPress={() =>
-              setOwnerScreen(selectedShareLink ? 'sharingHub' : 'secureLinkProtection')
-            }
+            unreadNotificationsCount={unreadNotificationsCount}
+            onLinkUpdated={(updated) => {
+              if (selectedShareLink?._id === updated._id) {
+                setSelectedShareLink(updated);
+              }
+              setCreatedSecureLink((prev) =>
+                prev && prev.shareLink._id === updated._id
+                  ? { ...prev, shareLink: updated }
+                  : prev
+              );
+            }}
+            onBackPress={() => setOwnerScreen('sharingHub')}
             onDonePress={() => {
               setSelectedShareLink(null);
               setOwnerScreen('sharingHub');
@@ -1179,15 +1382,20 @@ function MainNavigator() {
       if (ownerScreen === 'secureLinkProtection') {
         return (
           <SecureLinkProtectionScreen
+            step1Data={secureLinkStep1Draft}
+            selectedVehicle={selectedVehicle}
+            vehicles={vehicles}
+            unreadNotificationsCount={unreadNotificationsCount}
             initialDraft={secureLinkStep2Draft}
             onBackPress={(draft) => {
               setSecureLinkStep2Draft(draft);
               setOwnerScreen('secureLinkRecipient');
             }}
             onSaveDraftPress={(draft) => setSecureLinkStep2Draft(draft)}
-            onContinuePress={(data) => {
+            onContinuePress={(data, created) => {
               setSecureLinkStep2Draft(data);
               setSelectedShareLink(null);
+              setCreatedSecureLink(created);
               setOwnerScreen('secureLinkReady');
             }}
             onHomePress={() => setOwnerScreen('home')}
@@ -1204,7 +1412,9 @@ function MainNavigator() {
           <SecureLinkRecipientScreen
             selectedVehicle={selectedVehicle}
             vehicles={vehicles}
+            unreadNotificationsCount={unreadNotificationsCount}
             initialDraft={secureLinkStep1Draft}
+            onVehiclesLoaded={handleVehiclesLoaded}
             onBackPress={(draft) => {
               setSecureLinkStep1Draft(draft);
               setOwnerScreen('sharingHub');
@@ -1226,6 +1436,7 @@ function MainNavigator() {
       if (ownerScreen === 'sharingHub') {
         return (
           <SecureSharingHubScreen
+            unreadNotificationsCount={unreadNotificationsCount}
             onBackPress={() => setOwnerScreen(selectedVehicle ? 'viewVehicle' : 'vehicles')}
             onActiveLinkPress={(link) => {
               setSelectedShareLink(link);
@@ -1260,12 +1471,8 @@ function MainNavigator() {
           <VehicleDetailScreen
             vehicle={activeVehicle}
             ownerProfile={ownerProfile}
-            onVehicleUpdated={(updated) => {
-              setSelectedVehicle(updated);
-              setVehicles((prev) =>
-                prev.map((v) => (v.id === updated.id ? updated : v))
-              );
-            }}
+            unreadNotificationsCount={unreadNotificationsCount}
+            onVehicleUpdated={handleVehicleUpdated}
             onBack={() => setOwnerScreen('vehicles')}
             onHomePress={() => setOwnerScreen('home')}
             onRecordsPress={() => setOwnerScreen('records')}
@@ -1275,6 +1482,11 @@ function MainNavigator() {
               setEditVehicleOrigin('viewVehicle');
               setOwnerScreen('editVehicle');
             }}
+            onDocumentsPress={(veh) => {
+              setSelectedVehicle(veh);
+              setVehicleDocumentsOrigin('viewVehicle');
+              setOwnerScreen('vehicleDocuments');
+            }}
             onQuotationsPress={(veh) => {
               setSelectedVehicle(veh);
               setOwnerScreen('ownerQuotations');
@@ -1283,6 +1495,10 @@ function MainNavigator() {
               setSelectedVehicle(veh);
               setManualServiceOrigin('viewVehicle');
               setOwnerScreen('addManualService');
+            }}
+            onScanServiceQrPress={() => {
+              setQrImportOrigin('viewVehicle');
+              setOwnerScreen('ownerQrImport');
             }}
             onViewCompleteHistoryPress={() => {
               setMaintenanceHistoryOrigin('viewVehicle');
@@ -1305,10 +1521,15 @@ function MainNavigator() {
             vehicleId={
               expenseTrackingOrigin === 'viewVehicle' ? selectedVehicle?.id : undefined
             }
+            unreadNotificationsCount={unreadNotificationsCount}
             onBack={() => setOwnerScreen('expenseTracking')}
             onAddExpensePress={() => {
               setAddExpenseOrigin('itemizedExpenseLedger');
               setOwnerScreen('addExpense');
+            }}
+            onEditExpensePress={(expense) => {
+              setEditingExpense(expense);
+              setOwnerScreen('editExpense');
             }}
             onHomePress={() => setOwnerScreen('home')}
             onVehiclesPress={() => setOwnerScreen('vehicles')}
@@ -1323,6 +1544,7 @@ function MainNavigator() {
         return (
           <ExpenseTrackingScreen
             vehicle={expenseTrackingOrigin === 'viewVehicle' ? selectedVehicle : null}
+            unreadNotificationsCount={unreadNotificationsCount}
             backLabel={
               expenseTrackingOrigin === 'viewVehicle'
                 ? 'Back to Vehicle'
@@ -1355,6 +1577,7 @@ function MainNavigator() {
           <TransferVehicleRecordsScreen
             vehicle={transferVehicle}
             ownerProfile={ownerProfile}
+            unreadNotificationsCount={unreadNotificationsCount}
             backLabel={selectedVehicle ? 'Back to Vehicle' : 'Back to Records'}
             onBack={() =>
               setOwnerScreen(selectedVehicle ? 'viewVehicle' : 'records')
@@ -1369,6 +1592,7 @@ function MainNavigator() {
                 .getVehicles()
                 .then((list) => setVehicles(list.map(vehicleToVehicleItem)))
                 .catch(() => {});
+              refreshUnreadCount();
             }}
             onHomePress={() => setOwnerScreen('home')}
             onVehiclesPress={() => setOwnerScreen('vehicles')}
@@ -1387,6 +1611,7 @@ function MainNavigator() {
                 ? selectedVehicle?.id
                 : undefined
             }
+            unreadNotificationsCount={unreadNotificationsCount}
             backLabel={
               maintenanceHistoryOrigin === 'viewVehicle'
                 ? 'Back to Vehicle'
@@ -1403,6 +1628,10 @@ function MainNavigator() {
               setManualServiceOrigin('maintenanceHistory');
               setOwnerScreen('addManualService');
             }}
+            onScanServiceQrPress={() => {
+              setQrImportOrigin('maintenanceHistory');
+              setOwnerScreen('ownerQrImport');
+            }}
             onHomePress={() => setOwnerScreen('home')}
             onVehiclesPress={() => setOwnerScreen('vehicles')}
             onRecordsPress={() => setOwnerScreen('records')}
@@ -1416,15 +1645,16 @@ function MainNavigator() {
         return (
           <CreateNotificationScreen
             vehicles={vehicles}
+            unreadNotificationsCount={unreadNotificationsCount}
             initialDraft={notificationDraft}
             onBack={() => setOwnerScreen('notifications')}
             onCancel={() => setOwnerScreen('notifications')}
             onSaveDraft={(draft) => {
               setNotificationDraft(draft);
-              setOwnerScreen('notifications');
             }}
             onSave={() => {
               setNotificationDraft(null);
+              refreshUnreadCount();
               setOwnerScreen('notifications');
             }}
             onHomePress={() => setOwnerScreen('home')}
@@ -1435,9 +1665,28 @@ function MainNavigator() {
           />
         );
       }
+      if (ownerScreen === 'notificationSettings') {
+        return (
+          <NotificationSettingsScreen
+            role="owner"
+            onBackPress={() => setOwnerScreen(notificationSettingsOrigin)}
+            onMenuPress={() => setOwnerMenuVisible(true)}
+            onHomePress={() => setOwnerScreen('home')}
+            onVehiclesPress={() => setOwnerScreen('vehicles')}
+            onRecordsPress={() => setOwnerScreen('records')}
+            onProfilePress={() => setOwnerScreen('profile')}
+          />
+        );
+      }
       if (ownerScreen === 'notifications') {
         return (
           <NotificationsScreen
+            unreadNotificationsCount={unreadNotificationsCount}
+            onUnreadCountChange={setUnreadNotificationsCount}
+            onSettingsPress={() => {
+              setNotificationSettingsOrigin('notifications');
+              setOwnerScreen('notificationSettings');
+            }}
             onHomePress={() => setOwnerScreen('home')}
             onVehiclesPress={() => setOwnerScreen('vehicles')}
             onRecordsPress={() => setOwnerScreen('records')}
@@ -1450,12 +1699,13 @@ function MainNavigator() {
       if (ownerScreen === 'ownerQrImport') {
         return (
           <OwnerQrImportScreen
-            onBackPress={() => setOwnerScreen('records')}
+            onBackPress={() => setOwnerScreen(qrImportOrigin)}
             onImportSuccess={() => {
               vehiclesService
                 .getVehicles()
-                .then((list) => setVehicles(list.map(vehicleToVehicleItem)))
+                .then((list) => handleVehiclesLoaded(list.map(vehicleToVehicleItem)))
                 .catch(() => {});
+              refreshUnreadCount();
             }}
             onViewHistoryPress={() => {
               setMaintenanceHistoryOrigin('records');
@@ -1473,6 +1723,7 @@ function MainNavigator() {
       if (ownerScreen === 'records') {
         return (
           <RecordsScreen
+            unreadNotificationsCount={unreadNotificationsCount}
             onHomePress={() => setOwnerScreen('home')}
             onVehiclesPress={() => setOwnerScreen('vehicles')}
             onProfilePress={() => setOwnerScreen('profile')}
@@ -1484,10 +1735,18 @@ function MainNavigator() {
               setManualServiceOrigin('records');
               setOwnerScreen('addManualService');
             }}
+            onScanServiceQrPress={() => {
+              setQrImportOrigin('records');
+              setOwnerScreen('ownerQrImport');
+            }}
             onTransferRecordsPress={() => setOwnerScreen('transferVehicleRecords')}
             onExpenseTrackingPress={() => {
               setExpenseTrackingOrigin('records');
               setOwnerScreen('expenseTracking');
+            }}
+            onDocumentsPress={() => {
+              setVehicleDocumentsOrigin('records');
+              setOwnerScreen('vehicleDocuments');
             }}
             onNotificationsPress={() => setOwnerScreen('notifications')}
             onMenuPress={() => setOwnerMenuVisible(true)}
@@ -1498,14 +1757,8 @@ function MainNavigator() {
         return (
           <VehiclesScreen
             vehicles={vehicles}
-            onVehiclesLoaded={(loaded) => {
-              setVehicles(loaded);
-              setSelectedVehicle((prev) =>
-                prev
-                  ? loaded.find((v) => v.id === prev.id) ?? loaded[0] ?? null
-                  : loaded[0] ?? null
-              );
-            }}
+            unreadNotificationsCount={unreadNotificationsCount}
+            onVehiclesLoaded={handleVehiclesLoaded}
             onHomePress={() => setOwnerScreen('home')}
             onRecordsPress={() => setOwnerScreen('records')}
             onProfilePress={() => setOwnerScreen('profile')}
@@ -1527,10 +1780,15 @@ function MainNavigator() {
         return (
           <ProfileScreen
             profile={ownerProfile}
+            unreadNotificationsCount={unreadNotificationsCount}
             onHomePress={() => setOwnerScreen('home')}
             onVehiclesPress={() => setOwnerScreen('vehicles')}
             onRecordsPress={() => setOwnerScreen('records')}
             onEditProfilePress={() => setOwnerScreen('editProfile')}
+            onNotificationSettingsPress={() => {
+              setNotificationSettingsOrigin('profile');
+              setOwnerScreen('notificationSettings');
+            }}
             onLogoutPress={() => {
               setLogoutError(null);
               setShowLogout(true);
@@ -1542,6 +1800,25 @@ function MainNavigator() {
       }
       return (
         <OwnerHomeScreen
+          vehicles={vehicles}
+          unreadNotificationsCount={unreadNotificationsCount}
+          onSelectVehiclePress={(vehicle) => {
+            setSelectedVehicle(vehicle);
+            setOwnerScreen('viewVehicle');
+          }}
+          onScanServiceQrPress={() => {
+            setQrImportOrigin('records');
+            setOwnerScreen('ownerQrImport');
+          }}
+          onDocumentsPress={() => {
+            setVehicleDocumentsOrigin('home');
+            setOwnerScreen('vehicleDocuments');
+          }}
+          onHealthPress={() => setOwnerScreen('healthPassport')}
+          onExpensesPress={() => {
+            setExpenseTrackingOrigin('records');
+            setOwnerScreen('expenseTracking');
+          }}
           onVehiclesPress={() => setOwnerScreen('vehicles')}
           onRecordsPress={() => setOwnerScreen('records')}
           onProfilePress={() => setOwnerScreen('profile')}
@@ -1563,6 +1840,9 @@ function MainNavigator() {
             onClose={() => setOwnerMenuVisible(false)}
             onNavigate={(destination) => {
               setOwnerMenuVisible(false);
+              if (destination === 'vehicleDocuments') {
+                setVehicleDocumentsOrigin('records');
+              }
               setOwnerScreen(destination);
             }}
             onLogout={() => {
@@ -1584,16 +1864,20 @@ function MainNavigator() {
         </>
       );
     }
-    if (role === 'garage') {
-      if (user?.status === 'pending') {
+    if (role === 'garage' && user) {
+      if (user.status !== 'active') {
         return (
-          <View style={styles.pendingContainer}>
+          <SafeAreaView style={styles.pendingContainer}>
             <Image
               source={require('./assets/autocare-logo.png')}
               style={styles.loadingLogo}
               resizeMode="contain"
+              accessible
+              accessibilityLabel="AutoCare 360 Logo"
             />
-            <Text style={styles.pendingTitle}>Garage Verification Pending</Text>
+            <Text style={styles.pendingTitle} accessibilityRole="header">
+              Garage Verification Pending
+            </Text>
             <Text style={styles.pendingMessage}>
               Your garage account ({user.email}) is pending administrator verification.
               Workstation access will be enabled once your account is approved.
@@ -1604,12 +1888,15 @@ function MainNavigator() {
               onPress={handleConfirmLogout}
               disabled={isLoggingOut}
               activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityLabel="Sign Out"
+              accessibilityState={{ disabled: isLoggingOut, busy: isLoggingOut }}
             >
               <Text style={styles.pendingLogoutText}>
                 {isLoggingOut ? 'Signing out...' : 'Sign Out'}
               </Text>
             </TouchableOpacity>
-          </View>
+          </SafeAreaView>
         );
       }
 
@@ -1625,10 +1912,86 @@ function MainNavigator() {
       };
 
       const renderGarageScreen = (): React.ReactNode => {
+        if (garageScreen === 'garageNotificationSettings') {
+          return (
+            <NotificationSettingsScreen
+              role="garage"
+              onBackPress={() => setGarageScreen(garageNotificationSettingsOrigin)}
+              onMenuPress={() => setGarageMenuVisible(true)}
+              onGaragePress={() => setGarageScreen('overview')}
+              onGarageVehiclesPress={() => setGarageScreen('vehicleRecords')}
+              onJobsPress={() => setGarageScreen(currentMaintenanceRoute)}
+              onBillingPress={() => setGarageScreen('invoiceHistory')}
+            />
+          );
+        }
         if (garageScreen === 'garageNotifications') {
           return (
             <GarageNotificationsScreen
+              unreadNotificationsCount={unreadNotificationsCount}
+              onUnreadCountChange={setUnreadNotificationsCount}
+              onSettingsPress={() => {
+                setGarageNotificationSettingsOrigin('garageNotifications');
+                setGarageScreen('garageNotificationSettings');
+              }}
               onBackPress={() => setGarageScreen(garageNotificationsOrigin)}
+              onMenuPress={() => setGarageMenuVisible(true)}
+              onGaragePress={() => setGarageScreen('overview')}
+              onVehiclesPress={() => setGarageScreen('vehicleRecords')}
+              onJobsPress={() => setGarageScreen(currentMaintenanceRoute)}
+              onBillingPress={() => setGarageScreen('quotation')}
+            />
+          );
+        }
+        if (garageScreen === 'invoiceHistory') {
+          return (
+            <GarageInvoiceHistoryScreen
+              unreadNotificationsCount={unreadNotificationsCount}
+              onBackPress={() => setGarageScreen('overview')}
+              onNewInvoicePress={() => setGarageScreen('invoiceStep1')}
+              onNotificationsPress={() => openGarageNotifications('invoiceHistory')}
+              onMenuPress={() => setGarageMenuVisible(true)}
+              onGaragePress={() => setGarageScreen('overview')}
+              onVehiclesPress={() => setGarageScreen('vehicleRecords')}
+              onJobsPress={() => setGarageScreen(currentMaintenanceRoute)}
+              onBillingPress={() => setGarageScreen('invoiceHistory')}
+            />
+          );
+        }
+        if (garageScreen === 'garageDocuments') {
+          return (
+            <GarageDocumentsScreen
+              unreadNotificationsCount={unreadNotificationsCount}
+              onBackPress={() => setGarageScreen('overview')}
+              onNotificationsPress={() => openGarageNotifications('garageDocuments')}
+              onMenuPress={() => setGarageMenuVisible(true)}
+              onGaragePress={() => setGarageScreen('overview')}
+              onVehiclesPress={() => setGarageScreen('vehicleRecords')}
+              onJobsPress={() => setGarageScreen(currentMaintenanceRoute)}
+              onBillingPress={() => setGarageScreen('quotation')}
+            />
+          );
+        }
+        if (garageScreen === 'garageSharing') {
+          return (
+            <GarageSharingScreen
+              unreadNotificationsCount={unreadNotificationsCount}
+              onBackPress={() => setGarageScreen('overview')}
+              onNotificationsPress={() => openGarageNotifications('garageSharing')}
+              onMenuPress={() => setGarageMenuVisible(true)}
+              onGaragePress={() => setGarageScreen('overview')}
+              onVehiclesPress={() => setGarageScreen('vehicleRecords')}
+              onJobsPress={() => setGarageScreen(currentMaintenanceRoute)}
+              onBillingPress={() => setGarageScreen('quotation')}
+            />
+          );
+        }
+        if (garageScreen === 'garageAuditLogs') {
+          return (
+            <GarageAuditLogsScreen
+              unreadNotificationsCount={unreadNotificationsCount}
+              onBackPress={() => setGarageScreen('overview')}
+              onNotificationsPress={() => openGarageNotifications('garageAuditLogs')}
               onMenuPress={() => setGarageMenuVisible(true)}
               onGaragePress={() => setGarageScreen('overview')}
               onVehiclesPress={() => setGarageScreen('vehicleRecords')}
@@ -1706,6 +2069,7 @@ function MainNavigator() {
                 setInvoiceStep2Draft(invoice.step2);
                 setPreparedInvoice(invoice);
               }}
+              onViewInvoiceHistoryPress={() => setGarageScreen('invoiceHistory')}
               onGaragePress={() => setGarageScreen('overview')}
               onVehiclesPress={() => setGarageScreen('vehicleRecords')}
               onJobsPress={() => setGarageScreen(currentMaintenanceRoute)}
@@ -1869,10 +2233,15 @@ function MainNavigator() {
           return (
             <GarageProfileScreen
               profile={garageProfile}
+              unreadNotificationsCount={unreadNotificationsCount}
               onSaveProfile={(updated) => setGarageProfile(updated)}
               onBackPress={() => setGarageScreen('overview')}
               onViewVehicleRecordsPress={() => setGarageScreen('vehicleRecords')}
               onAddServiceEntryPress={() => setGarageScreen('maintenanceStep1')}
+              onNotificationSettingsPress={() => {
+                setGarageNotificationSettingsOrigin('garageProfile');
+                setGarageScreen('garageNotificationSettings');
+              }}
               onLogoutPress={() => {
                 setLogoutError(null);
                 setShowLogout(true);
@@ -2016,8 +2385,10 @@ function MainNavigator() {
         if (garageScreen === 'vehicleRecords') {
           return (
             <GarageVehicleRecordsScreen
+              initialVehicles={garageVehicles}
+              unreadNotificationsCount={unreadNotificationsCount}
               onBackPress={() => setGarageScreen('overview')}
-              onVehiclesLoaded={(list) => setGarageVehicles(list)}
+              onVehiclesLoaded={handleGarageVehiclesLoaded}
               onViewPassportPress={(vehicleId, veh) => {
                 const foundVehicle =
                   veh ??
@@ -2054,6 +2425,7 @@ function MainNavigator() {
         }
         return (
           <GarageOverviewScreen
+            unreadNotificationsCount={unreadNotificationsCount}
             onViewProfilePress={() => setGarageScreen('garageProfile')}
             onAddServiceEntryPress={() => setGarageScreen('maintenanceStep1')}
             onReviewScanPress={() => setGarageScreen('ocrReview')}
@@ -2066,7 +2438,11 @@ function MainNavigator() {
             onVehicleRecordsPress={() => setGarageScreen('vehicleRecords')}
             onQuotationPress={() => setGarageScreen('quotation')}
             onInvoicePress={() => setGarageScreen('invoiceStep1')}
+            onInvoiceHistoryPress={() => setGarageScreen('invoiceHistory')}
             onExpensesPress={() => setGarageScreen('garageExpenses')}
+            onDocumentsPress={() => setGarageScreen('garageDocuments')}
+            onSharingPress={() => setGarageScreen('garageSharing')}
+            onAuditLogsPress={() => setGarageScreen('garageAuditLogs')}
             onGaragePress={() => setGarageScreen('overview')}
             onVehiclesPress={() => setGarageScreen('vehicleRecords')}
             onJobsPress={() => setGarageScreen(currentMaintenanceRoute)}
@@ -2150,6 +2526,20 @@ function MainNavigator() {
             />
           );
         }
+        if (adminScreen === 'adminNotifications') {
+          return (
+            <AdminNotificationsScreen
+              unreadNotificationsCount={unreadNotificationsCount}
+              onUnreadCountChange={setUnreadNotificationsCount}
+              onBackPress={() => setAdminScreen('adminDashboard')}
+              onMenuPress={() => setAdminMenuVisible(true)}
+              onDashboardPress={() => setAdminScreen('adminDashboard')}
+              onUsersPress={() => setAdminScreen('adminUsers')}
+              onGaragesPress={() => setAdminScreen('adminGarages')}
+              onAuditLogsPress={() => setAdminScreen('adminAuditLogs')}
+            />
+          );
+        }
         if (adminScreen === 'adminAuditLogs') {
           return (
             <AdminAuditLogsScreen
@@ -2165,8 +2555,10 @@ function MainNavigator() {
           <AdminDashboardScreen
             adminName={adminDisplayName}
             adminEmail={adminEmail}
+            unreadNotificationsCount={unreadNotificationsCount}
             onUsersPress={() => setAdminScreen('adminUsers')}
             onGaragesPress={() => setAdminScreen('adminGarages')}
+            onNotificationsPress={() => setAdminScreen('adminNotifications')}
             onAuditLogsPress={() => setAdminScreen('adminAuditLogs')}
             onMenuPress={() => setAdminMenuVisible(true)}
             onLogoutPress={openAdminLogout}
@@ -2203,13 +2595,17 @@ function MainNavigator() {
       );
     }
     return (
-      <View style={styles.pendingContainer}>
+      <SafeAreaView style={styles.pendingContainer}>
         <Image
           source={require('./assets/autocare-logo.png')}
           style={styles.loadingLogo}
           resizeMode="contain"
+          accessible
+          accessibilityLabel="AutoCare 360 Logo"
         />
-        <Text style={styles.pendingTitle}>Unsupported Account Role</Text>
+        <Text style={styles.pendingTitle} accessibilityRole="header">
+          Unsupported Account Role
+        </Text>
         <Text style={styles.pendingMessage}>
           This account role is not authorized for this mobile view. Please sign out and log in with an authorized account.
         </Text>
@@ -2220,6 +2616,8 @@ function MainNavigator() {
             setShowLogout(true);
           }}
           activeOpacity={0.85}
+          accessibilityRole="button"
+          accessibilityLabel="Sign Out"
         >
           <Text style={styles.pendingLogoutText}>Sign Out</Text>
         </TouchableOpacity>
@@ -2233,105 +2631,58 @@ function MainNavigator() {
           }}
           onConfirm={handleConfirmLogout}
         />
-      </View>
+      </SafeAreaView>
     );
-  }
+}
 
-  if (currentScreen === 'register') {
+/**
+ * Root App Navigator:
+ * 1) Startup session restore -> Loading screen (prevents flashing wrong screen/role)
+ * 2) Unauthenticated -> AuthStack ONLY (no bottom tabs, no role drawers, no app shell)
+ * 3) Authenticated -> Role-isolated AuthenticatedRoleNavigator (keyed by user.id so logout/role changes unmount cleanly)
+ */
+function RootNavigator() {
+  const { user, isAuthenticated, isInitializing } = useAuth();
+
+  if (isInitializing) {
     return (
-      <RegisterScreen
-        onNavigateToLogin={(email) => {
-          if (email) setPrefilledEmail(email);
-          setCurrentScreen('login');
-        }}
-      />
+      <SafeAreaView
+        style={styles.loadingContainer}
+        accessible
+        accessibilityRole="progressbar"
+        accessibilityLabel="Initializing AutoCare 360"
+      >
+        <Image
+          source={require('./assets/autocare-logo.png')}
+          style={styles.loadingLogo}
+          resizeMode="contain"
+          accessible
+          accessibilityLabel="AutoCare 360 Logo"
+        />
+        <ActivityIndicator size="large" color="#0056A2" />
+        <Text style={styles.loadingText}>Initializing AutoCare 360...</Text>
+      </SafeAreaView>
     );
   }
 
-  if (currentScreen === 'forgotPassword') {
-    return (
-      <ForgotPasswordScreen
-        initialIdentifier={recoveryIdentifier}
-        onNavigateToLogin={() => {
-          setRecoveryResetToken('');
-          setRecoveryDevCode(null);
-          setCurrentScreen('login');
-        }}
-        onContinue={({ email, message, devCode }) => {
-          setRecoveryIdentifier(email);
-          setRecoveryNotice(message);
-          setRecoveryDevCode(devCode || null);
-          setRecoveryResetToken('');
-          setCurrentScreen('verifyCode');
-        }}
-      />
-    );
+  if (!isAuthenticated || !user) {
+    return <AuthStack />;
   }
 
-  if (currentScreen === 'verifyCode') {
-    return (
-      <VerifyCodeScreen
-        identifier={recoveryIdentifier}
-        initialMessage={recoveryNotice}
-        devCode={recoveryDevCode}
-        onBack={() => {
-          setRecoveryResetToken('');
-          setCurrentScreen('forgotPassword');
-        }}
-        onContinue={(resetToken) => {
-          setRecoveryResetToken(resetToken);
-          setCurrentScreen('resetPassword');
-        }}
-      />
-    );
-  }
-
-  if (currentScreen === 'resetPassword') {
-    return (
-      <ResetPasswordScreen
-        email={recoveryIdentifier}
-        resetToken={recoveryResetToken}
-        onBack={() => setCurrentScreen('verifyCode')}
-        onContinue={(successMessage) => {
-          const emailForLogin = recoveryIdentifier;
-          setPrefilledEmail(emailForLogin);
-          setLoginSuccessNotice(successMessage);
-          setRecoveryIdentifier('');
-          setRecoveryNotice(null);
-          setRecoveryDevCode(null);
-          setRecoveryResetToken('');
-          setCurrentScreen('login');
-        }}
-      />
-    );
-  }
-
-  return (
-    <LoginScreen
-      initialEmail={prefilledEmail}
-      successNotice={loginSuccessNotice}
-      onDismissSuccessNotice={() => setLoginSuccessNotice(null)}
-      onNavigateToRegister={() => {
-        setLoginSuccessNotice(null);
-        setCurrentScreen('register');
-      }}
-      onNavigateToForgotPassword={() => {
-        setLoginSuccessNotice(null);
-        setCurrentScreen('forgotPassword');
-      }}
-    />
-  );
+  return <AuthenticatedRoleNavigator key={`${user.id}:${user.role}`} />;
 }
 
 export default function App() {
   return (
     <SafeAreaProvider>
-      <AuthProvider>
-        <View style={styles.appRoot}>
-          <StatusBar style="dark" />
-          <MainNavigator />
-        </View>
-      </AuthProvider>
+      <AppErrorBoundary>
+        <AuthProvider>
+          <View style={styles.appRoot}>
+            <StatusBar style="dark" />
+            <RootNavigator />
+          </View>
+        </AuthProvider>
+      </AppErrorBoundary>
     </SafeAreaProvider>
   );
 }

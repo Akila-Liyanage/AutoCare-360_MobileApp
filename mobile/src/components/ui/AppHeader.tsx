@@ -13,14 +13,50 @@ import { UI_COLORS, UI_SPACING, UI_TYPOGRAPHY } from './tokens';
 
 export interface AppHeaderProps {
   roleLabel?: string;
+  unreadNotificationsCount?: number;
   onNotificationsPress?: () => void;
   onMenuPress?: () => void;
   onLogoutPress?: () => void;
   rightSlot?: React.ReactNode;
 }
 
+export const NotificationBellButton: React.FC<{
+  unreadCount?: number;
+  active?: boolean;
+  onPress?: () => void;
+}> = ({ unreadCount = 0, active = false, onPress }) => {
+  const safeCount = Math.max(0, Math.floor(unreadCount));
+  const badgeText = safeCount > 99 ? '99+' : String(safeCount);
+
+  return (
+    <TouchableOpacity
+      style={[styles.bellButton, active ? styles.bellButtonActive : null]}
+      onPress={() => onPress?.()}
+      activeOpacity={0.7}
+      hitSlop={UI_SPACING.hitSlop}
+      accessibilityRole="button"
+      accessibilityLabel={
+        safeCount > 0 ? `Notifications, ${safeCount} unread` : 'Notifications'
+      }
+      accessibilityHint="Opens your notifications inbox"
+    >
+      <Ionicons
+        name={active ? 'notifications' : 'notifications-outline'}
+        size={21}
+        color={active ? UI_COLORS.primary : UI_COLORS.textPrimary}
+      />
+      {safeCount > 0 ? (
+        <View style={styles.bellBadge}>
+          <Text style={styles.bellBadgeText}>{badgeText}</Text>
+        </View>
+      ) : null}
+    </TouchableOpacity>
+  );
+};
+
 export const AppHeader: React.FC<AppHeaderProps> = ({
   roleLabel,
+  unreadNotificationsCount = 0,
   onNotificationsPress,
   onMenuPress,
   onLogoutPress,
@@ -41,16 +77,10 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
     <View style={styles.actionsRow}>
       {rightSlot}
       {onNotificationsPress ? (
-        <TouchableOpacity
-          style={styles.iconBtn}
+        <NotificationBellButton
+          unreadCount={unreadNotificationsCount}
           onPress={onNotificationsPress}
-          activeOpacity={0.75}
-          hitSlop={UI_SPACING.hitSlop}
-          accessibilityRole="button"
-          accessibilityLabel="Notifications"
-        >
-          <Ionicons name="notifications-outline" size={21} color={UI_COLORS.textPrimary} />
-        </TouchableOpacity>
+        />
       ) : null}
       {onLogoutPress ? (
         <TouchableOpacity
@@ -174,6 +204,41 @@ const styles = StyleSheet.create({
     borderColor: UI_COLORS.border,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  bellButton: {
+    width: UI_SPACING.minTouchSize,
+    height: UI_SPACING.minTouchSize,
+    borderRadius: 11,
+    backgroundColor: UI_COLORS.background,
+    borderWidth: 1,
+    borderColor: UI_COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  bellButtonActive: {
+    backgroundColor: '#ebf5ff',
+    borderColor: '#bfdbfe',
+  },
+  bellBadge: {
+    position: 'absolute',
+    top: 3,
+    right: 3,
+    minWidth: 17,
+    height: 17,
+    borderRadius: 9,
+    backgroundColor: '#dc2626',
+    borderWidth: 1.5,
+    borderColor: '#ffffff',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 3,
+  },
+  bellBadgeText: {
+    color: '#ffffff',
+    fontSize: 9.5,
+    fontWeight: '800',
+    lineHeight: 11,
   },
   button: {
     minHeight: 46,

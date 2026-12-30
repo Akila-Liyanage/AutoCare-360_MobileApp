@@ -16,6 +16,7 @@ export type OwnerMenuDestination =
   | 'home'
   | 'vehicles'
   | 'records'
+  | 'vehicleDocuments'
   | 'ownerQrImport'
   | 'sharingHub'
   | 'healthPassport'
@@ -57,6 +58,12 @@ const OWNER_MENU_ITEMS: OwnerMenuItem[] = [
     label: 'Records',
     subtitle: 'History, transfers & expenses',
     icon: 'document-text-outline',
+  },
+  {
+    id: 'vehicleDocuments',
+    label: 'Vehicle Documents',
+    subtitle: 'Upload, edit & manage vault',
+    icon: 'folder-open-outline',
   },
   {
     id: 'ownerQrImport',
@@ -102,13 +109,16 @@ function resolveActiveMenuGroup(
   ) {
     return 'vehicles';
   }
+  if (activeScreen === 'vehicleDocuments') return 'vehicleDocuments';
   if (activeScreen === 'ownerQrImport') return 'ownerQrImport';
   if (
     activeScreen === 'records' ||
     activeScreen === 'maintenanceHistory' ||
     activeScreen === 'transferVehicleRecords' ||
     activeScreen === 'expenseTracking' ||
-    activeScreen === 'itemizedExpenseLedger'
+    activeScreen === 'itemizedExpenseLedger' ||
+    activeScreen === 'addExpense' ||
+    activeScreen === 'editExpense'
   ) {
     return 'records';
   }
@@ -145,7 +155,8 @@ function resolveActiveMenuGroup(
   }
   if (
     activeScreen === 'notifications' ||
-    activeScreen === 'createNotification'
+    activeScreen === 'createNotification' ||
+    activeScreen === 'notificationSettings'
   ) {
     return 'notifications';
   }
@@ -171,16 +182,18 @@ export const OwnerMenuDrawer: React.FC<OwnerMenuDrawerProps> = ({
       visible={visible}
       transparent
       animationType="fade"
+      statusBarTranslucent
       onRequestClose={onClose}
     >
       <View style={styles.overlayRoot}>
         <Pressable
           style={styles.backdrop}
           onPress={onClose}
+          accessibilityRole="button"
           accessibilityLabel="Close navigation menu"
         />
 
-        <SafeAreaView style={styles.drawerPanel}>
+        <SafeAreaView style={styles.drawerPanel} accessibilityViewIsModal>
           {/* DRAWER HEADER */}
           <View style={styles.headerSection}>
             <View style={styles.headerTopRow}>
@@ -196,6 +209,8 @@ export const OwnerMenuDrawer: React.FC<OwnerMenuDrawerProps> = ({
                 style={styles.closeButton}
                 onPress={onClose}
                 activeOpacity={0.75}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
                 accessibilityLabel="Close menu"
               >
                 <Ionicons name="close" size={21} color="#0f172a" />
@@ -244,6 +259,7 @@ export const OwnerMenuDrawer: React.FC<OwnerMenuDrawerProps> = ({
                   activeOpacity={0.78}
                   accessibilityRole="button"
                   accessibilityLabel={item.label}
+                  accessibilityState={{ selected: isActive }}
                 >
                   <View
                     style={[
@@ -352,9 +368,9 @@ const styles = StyleSheet.create({
     height: 34,
   },
   closeButton: {
-    width: 38,
-    height: 38,
-    borderRadius: 10,
+    width: 44,
+    height: 44,
+    borderRadius: 11,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
     borderColor: '#e2e8f0',

@@ -45,21 +45,27 @@ export const LogoutConfirmation: React.FC<LogoutConfirmationProps> = ({
           }
         }}
       >
-        <Pressable style={styles.card} onPress={() => {}}>
+        <Pressable
+          style={styles.card}
+          onPress={() => {}}
+          accessibilityViewIsModal
+        >
           {/* Sign-out Icon */}
           <View style={styles.iconCircle}>
             <Ionicons name="log-out-outline" size={26} color="#dc2626" />
           </View>
 
           {/* Title & Confirmation Copy */}
-          <Text style={styles.title}>Log Out</Text>
+          <Text style={styles.title} accessibilityRole="header">
+            Log Out
+          </Text>
           <Text style={styles.message}>
             Are you sure you want to log out of your AutoCare 360 account? You will need to sign in again to access your digital passports.
           </Text>
 
           {/* Inline Error (only if logout fails unexpectedly) */}
           {error ? (
-            <View style={styles.errorBanner}>
+            <View style={styles.errorBanner} accessibilityLiveRegion="polite">
               <Ionicons name="alert-circle-outline" size={15} color="#dc2626" />
               <Text style={styles.errorText}>{error}</Text>
             </View>
@@ -72,6 +78,9 @@ export const LogoutConfirmation: React.FC<LogoutConfirmationProps> = ({
               onPress={onCancel}
               disabled={isLoggingOut}
               activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel="Cancel logout"
+              accessibilityState={{ disabled: isLoggingOut }}
             >
               <Text style={styles.cancelButtonText}>Cancel</Text>
             </TouchableOpacity>
@@ -81,6 +90,9 @@ export const LogoutConfirmation: React.FC<LogoutConfirmationProps> = ({
               onPress={onConfirm}
               disabled={isLoggingOut}
               activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityLabel="Confirm log out"
+              accessibilityState={{ disabled: isLoggingOut, busy: isLoggingOut }}
             >
               {isLoggingOut ? (
                 <ActivityIndicator color="#ffffff" size="small" />

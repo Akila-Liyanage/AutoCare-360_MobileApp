@@ -69,6 +69,7 @@ export const DateField: React.FC<DateFieldProps> = ({
         accessibilityRole="button"
         accessibilityLabel={`${label}, ${value || 'Select date'}`}
         accessibilityHint="Opens date picker"
+        accessibilityState={{ expanded: showPicker }}
       >
         <Ionicons name="calendar-outline" size={17} color={UI_COLORS.primary} />
         <Text style={styles.valueText}>{value || 'Select date'}</Text>
@@ -90,6 +91,7 @@ export const DateField: React.FC<DateFieldProps> = ({
             value={parseIsoOrToday(value)}
             mode="date"
             display={Platform.OS === 'ios' ? 'inline' : 'default'}
+            themeVariant="light"
             minimumDate={minimumDate}
             maximumDate={maximumDate}
             onChange={handleChange}
@@ -98,6 +100,9 @@ export const DateField: React.FC<DateFieldProps> = ({
             <TouchableOpacity
               style={styles.doneBtn}
               onPress={() => setShowPicker(false)}
+              hitSlop={UI_SPACING.hitSlop}
+              accessibilityRole="button"
+              accessibilityLabel="Done selecting date"
             >
               <Text style={styles.doneBtnText}>Done</Text>
             </TouchableOpacity>
@@ -144,6 +149,8 @@ const styles = StyleSheet.create({
   },
   doneBtn: {
     alignSelf: 'flex-end',
+    minHeight: UI_SPACING.minTouchSize,
+    justifyContent: 'center',
     paddingHorizontal: 14,
     paddingVertical: 8,
   },
