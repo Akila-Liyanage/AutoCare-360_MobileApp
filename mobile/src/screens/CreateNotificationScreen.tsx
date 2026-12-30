@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   StyleSheet,
   Text,
   View,
@@ -16,8 +17,14 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { notificationsService } from '../services/notifications.service';
 import { ApiError } from '../types/api.types';
-import { AppNotification, NotificationPriority } from '../types/domain.types';
+import {
+  AppNotification,
+  formatShortDate,
+  NotificationDraft,
+  NotificationPriority,
+} from '../types/domain.types';
 import { VehicleItem } from './VehiclesScreen';
+import { InlineNotice, NotificationBellButton } from '../components/ui';
 
 export type MessageTypeOption = 'Service reminder' | 'Other message' | 'System notice';
 export type RecurrenceOption = 'Once' | 'Daily' | 'Weekly' | 'Monthly';
@@ -44,10 +51,8 @@ const MESSAGE_TYPES: MessageTypeOption[] = [
 ];
 
 const CHANNEL_OPTIONS = [
-  'Email + in-app',
   'In-app only',
-  'Email only',
-  'SMS + in-app',
+  'Email + in-app',
 ];
 
 const RECURRENCE_OPTIONS: RecurrenceOption[] = ['Once', 'Daily', 'Weekly', 'Monthly'];
@@ -87,6 +92,7 @@ type OpenDropdown = 'channels' | 'recurrence' | 'priority' | null;
 
 export type CreateNotificationScreenProps = {
   vehicles?: VehicleItem[];
+  unreadNotificationsCount?: number;
   initialDraft?: NotificationDraftData | null;
   onBack: () => void;
   onCancel: () => void;
@@ -120,6 +126,7 @@ const getChannelPreviewLabel = (channels: string): string => {
 
 export const CreateNotificationScreen: React.FC<CreateNotificationScreenProps> = ({
   vehicles = [],
+  unreadNotificationsCount = 0,
   initialDraft,
   onBack,
   onCancel,
@@ -153,7 +160,29 @@ export const CreateNotificationScreen: React.FC<CreateNotificationScreenProps> =
   const [openDropdown, setOpenDropdown] = useState<OpenDropdown>(null);
   const [errors, setErrors] = useState<FormErrors>({});
   const [submitting, setSubmitting] = useState<boolean>(false);
+  const [savingDraft, setSavingDraft] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [draftNotice, setDraftNotice] = useState<string | null>(null);
+  const [savedDrafts, setSavedDrafts] = useState<NotificationDraft[]>([]);
+  const [loadingDrafts, setLoadingDrafts] = useState<boolean>(true);
+  const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
+  const [deletingDraftId, setDeletingDraftId] = useState<string | null>(null);
+
+  const loadSavedDrafts = useCallback(async () => {
+    setLoadingDrafts(true);
+    try {
+      const list = await notificationsService.getDrafts();
+      setSavedDrafts(list);
+    } catch {
+      // Non-blocking: draft creation still works if list fails transiently
+    } finally {
+      setLoadingDrafts(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadSavedDrafts();
+  }, [loadSavedDrafts]);
 
   const clearFieldError = (field: keyof FormErrors) => {
     if (errors[field]) {
@@ -166,25 +195,161 @@ export const CreateNotificationScreen: React.FC<CreateNotificationScreenProps> =
     setOpenDropdown((prev) => (prev === target ? null : target));
   };
 
-  const handleSaveDraft = () => {
+  const handleLoadDraftIntoForm = (draft: NotificationDraft) => {
+    setActiveDraftId(draft._id);
+    const typeMatch = MESSAGE_TYPES.find(
+      (t) =>
+        t.toLowerCase() === (draft.type || '').toLowerCase() ||
+        mapMessageTypeToBackend(t) === (draft.type || '').toLowerCase()
+    );
+    if (typeMatch) setMessageType(typeMatch);
+    setTitle(draft.title || '');
+    setMessage(draft.message || '');
+    setPriority(
+      draft.priority === 'high'
+        ? 'High'
+        : draft.priority === 'low'
+        ? 'Low'
+        : 'Normal'
+    );
+    const draftDate = draft.reminderDate || draft.dueDate;
+    if (draftDate) {
+      const d = new Date(draftDate);
+      if (!Number.isNaN(d.getTime())) {
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        setDate(`${y}-${m}-${day}`);
+      }
+    }
+    const vid =
+      typeof draft.vehicleId === 'string'
+        ? draft.vehicleId
+        : draft.vehicleId?._id || '';
+    if (vid) {
+      setSelectedVehicleId(vid);
+      const found = vehicles.find((v) => v.id === vid);
+      if (found) setVehicleAssociation(`${found.registration} · ${found.name}`);
+    }
+    if (draft.draftMetadata?.recipient) setRecipient(draft.draftMetadata.recipient);
+    if (
+      draft.draftMetadata?.channels &&
+      CHANNEL_OPTIONS.includes(draft.draftMetadata.channels)
+    ) {
+      setChannels(draft.draftMetadata.channels);
+    }
+    if (draft.draftMetadata?.scheduledTime) {
+      setTime(draft.draftMetadata.scheduledTime);
+    }
+    if (
+      draft.draftMetadata?.recurrence &&
+      RECURRENCE_OPTIONS.includes(draft.draftMetadata.recurrence as RecurrenceOption)
+    ) {
+      setRecurrence(draft.draftMetadata.recurrence as RecurrenceOption);
+    }
+    setDraftNotice(`Loaded saved draft "${draft.title || 'Untitled draft'}".`);
+    setSubmitError(null);
+  };
+
+  const confirmDeleteDraft = (draft: NotificationDraft) => {
+    if (deletingDraftId) return;
+    Alert.alert(
+      'Delete saved draft',
+      `Remove draft "${draft.title || 'Untitled draft'}"?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            void (async () => {
+              setDeletingDraftId(draft._id);
+              try {
+                await notificationsService.deleteDraft(draft._id);
+                setSavedDrafts((prev) => prev.filter((d) => d._id !== draft._id));
+                if (activeDraftId === draft._id) {
+                  setActiveDraftId(null);
+                }
+                setDraftNotice('Draft deleted from server.');
+              } catch (err) {
+                setSubmitError(
+                  err instanceof ApiError
+                    ? err.message
+                    : 'Unable to delete draft right now.'
+                );
+              } finally {
+                setDeletingDraftId(null);
+              }
+            })();
+          },
+        },
+      ]
+    );
+  };
+
+  const handleSaveDraft = async () => {
+    if (savingDraft || submitting) return;
     setErrors({});
-    onSaveDraft({
-      messageType,
-      recipient: recipient.trim(),
-      channels,
-      vehicleAssociation: vehicleAssociation.trim(),
-      vehicleId: selectedVehicleId || undefined,
-      title: title.trim(),
-      message: message.trim(),
-      date: date.trim(),
-      time: time.trim(),
-      recurrence,
-      priority,
-    });
+    setSubmitError(null);
+    setDraftNotice(null);
+
+    if (!title.trim() && !message.trim()) {
+      setSubmitError('Enter at least a title or message before saving a draft.');
+      return;
+    }
+
+    setSavingDraft(true);
+    try {
+      const payload = {
+        vehicleId: selectedVehicleId || null,
+        title: title.trim(),
+        message: message.trim(),
+        type: messageType,
+        priority: mapPriorityToBackend(priority),
+        reminderDate: date.trim() || null,
+        dueDate: date.trim() || null,
+        recipient: recipient.trim() || undefined,
+        channels,
+        scheduledTime: time.trim() || undefined,
+        recurrence,
+      };
+
+      const persisted = activeDraftId
+        ? await notificationsService.updateDraft(activeDraftId, payload)
+        : await notificationsService.createDraft(payload);
+
+      setActiveDraftId(persisted._id);
+      setSavedDrafts((prev) => [
+        persisted,
+        ...prev.filter((d) => d._id !== persisted._id),
+      ]);
+      setDraftNotice('Draft saved to AutoCare 360. It will persist across restarts.');
+      onSaveDraft({
+        messageType,
+        recipient: recipient.trim(),
+        channels,
+        vehicleAssociation: vehicleAssociation.trim(),
+        vehicleId: selectedVehicleId || undefined,
+        title: title.trim(),
+        message: message.trim(),
+        date: date.trim(),
+        time: time.trim(),
+        recurrence,
+        priority,
+      });
+    } catch (err) {
+      setSubmitError(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to save draft right now. Please try again.'
+      );
+    } finally {
+      setSavingDraft(false);
+    }
   };
 
   const handleSave = async () => {
-    if (submitting) return;
+    if (submitting || savingDraft) return;
     setSubmitError(null);
 
     const trimmedTitle = title.trim();
@@ -220,6 +385,14 @@ export const CreateNotificationScreen: React.FC<CreateNotificationScreenProps> =
         reminderDate: trimmedDate || undefined,
         dueDate: trimmedDate || undefined,
       });
+      if (activeDraftId) {
+        try {
+          await notificationsService.deleteDraft(activeDraftId);
+        } catch {
+          // Best-effort draft cleanup after successful publish
+        }
+        setActiveDraftId(null);
+      }
       onSave(created);
     } catch (err) {
       setSubmitError(
@@ -247,15 +420,11 @@ export const CreateNotificationScreen: React.FC<CreateNotificationScreenProps> =
         />
 
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={[styles.headerIconButton, styles.headerIconButtonActive]}
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
+            active
             onPress={onBack}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications" size={20} color="#0056A2" />
-            <View style={styles.notificationDot} />
-          </TouchableOpacity>
+          />
 
           <TouchableOpacity
             style={styles.headerIconButton}
@@ -270,7 +439,7 @@ export const CreateNotificationScreen: React.FC<CreateNotificationScreenProps> =
 
       <KeyboardAvoidingView
         style={styles.keyboardContainer}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <ScrollView
           style={styles.scrollView}
@@ -742,6 +911,73 @@ export const CreateNotificationScreen: React.FC<CreateNotificationScreenProps> =
           </View>
 
           {/* 7. DELIVERY PREVIEW CARD */}
+          {draftNotice ? (
+            <InlineNotice
+              tone="success"
+              message={draftNotice}
+              onDismiss={() => setDraftNotice(null)}
+            />
+          ) : null}
+
+          {!loadingDrafts && savedDrafts.length > 0 ? (
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>
+                Saved backend drafts ({savedDrafts.length})
+              </Text>
+              <View style={styles.divider} />
+              {savedDrafts.map((d) => {
+                const isSelected = activeDraftId === d._id;
+                return (
+                  <View
+                    key={d._id}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      paddingVertical: 8,
+                      borderBottomWidth: 1,
+                      borderBottomColor: '#f1f5f9',
+                      gap: 8,
+                    }}
+                  >
+                    <TouchableOpacity
+                      style={{ flex: 1 }}
+                      onPress={() => handleLoadDraftIntoForm(d)}
+                      activeOpacity={0.75}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 13.5,
+                          fontWeight: '700',
+                          color: isSelected ? '#0056A2' : '#0f172a',
+                        }}
+                        numberOfLines={1}
+                      >
+                        {d.title || 'Untitled draft'}
+                        {isSelected ? ' (Editing)' : ''}
+                      </Text>
+                      <Text style={{ fontSize: 11.5, color: '#64748b' }} numberOfLines={1}>
+                        {d.type} · Updated {formatShortDate(d.updatedAt || d.createdAt)}
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => confirmDeleteDraft(d)}
+                      disabled={deletingDraftId === d._id}
+                      style={{ padding: 6 }}
+                      accessibilityLabel={`Delete draft ${d.title || 'Untitled'}`}
+                    >
+                      {deletingDraftId === d._id ? (
+                        <ActivityIndicator size="small" color="#dc2626" />
+                      ) : (
+                        <Ionicons name="trash-outline" size={16} color="#dc2626" />
+                      )}
+                    </TouchableOpacity>
+                  </View>
+                );
+              })}
+            </View>
+          ) : null}
+
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Delivery preview</Text>
             <View style={styles.previewBox}>
@@ -905,8 +1141,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
@@ -918,17 +1154,6 @@ const styles = StyleSheet.create({
   headerIconButtonActive: {
     backgroundColor: '#ebf5ff',
     borderColor: '#bfdbfe',
-  },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
   },
   keyboardContainer: {
     flex: 1,

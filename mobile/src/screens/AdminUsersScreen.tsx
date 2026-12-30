@@ -702,7 +702,7 @@ export const AdminUsersScreen: React.FC<AdminUsersScreenProps> = ({
       >
         <KeyboardAvoidingView
           style={styles.modalOverlay}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         >
           <View style={styles.modalPanel}>
             <View style={styles.modalHeader}>

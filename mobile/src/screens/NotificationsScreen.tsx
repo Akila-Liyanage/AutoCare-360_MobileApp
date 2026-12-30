@@ -1,6 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   RefreshControl,
   StyleSheet,
   Text,
@@ -20,6 +19,16 @@ import {
   formatShortDate,
   formatVehicleRefLabel,
 } from '../types/domain.types';
+import {
+  InlineNotice,
+  InlineRefreshBar,
+  NotificationBellButton,
+  SkeletonCardList,
+} from '../components/ui';
+import {
+  getNotificationTypeVisual,
+  OWNER_NOTIFICATION_TYPE_FILTERS,
+} from '../utils/notifications';
 
 export type NotificationBadgeType =
   | 'High priority'
@@ -100,7 +109,9 @@ const isTodayIso = (iso?: string | null): boolean => {
 };
 
 export type NotificationsScreenProps = {
+  unreadNotificationsCount?: number;
   onUnreadCountChange?: (count: number) => void;
+  onSettingsPress?: () => void;
   onHomePress: () => void;
   onVehiclesPress: () => void;
   onRecordsPress: () => void;
@@ -110,7 +121,9 @@ export type NotificationsScreenProps = {
 };
 
 export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({
+  unreadNotificationsCount,
   onUnreadCountChange,
+  onSettingsPress,
   onHomePress,
   onVehiclesPress,
   onRecordsPress,
@@ -119,39 +132,50 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({
   onMenuPress,
 }) => {
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
-  const [unreadCount, setUnreadCount] = useState<number>(0);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [unreadCount, setUnreadCount] = useState<number>(
+    unreadNotificationsCount ?? 0
+  );
+  const [hasLoadedOnce, setHasLoadedOnce] = useState<boolean>(false);
+  const [isInitialLoading, setIsInitialLoading] = useState<boolean>(true);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [markingAll, setMarkingAll] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [showFilters, setShowFilters] = useState<boolean>(false);
   const [selectedFilter, setSelectedFilter] = useState<NotificationFilter>('All');
+  const [selectedTypeFilter, setSelectedTypeFilter] = useState<string>('');
 
-  const loadNotifications = useCallback(
-    async (isRefresh = false) => {
-      if (isRefresh) setRefreshing(true);
-      else setLoading(true);
-      setErrorMsg(null);
-      try {
-        const res = await notificationsService.getNotifications();
-        setNotifications(res.notifications);
-        setUnreadCount(res.unreadCount);
-        onUnreadCountChange?.(res.unreadCount);
-      } catch (err) {
-        setErrorMsg(
-          err instanceof ApiError
-            ? err.message
-            : 'Unable to load notifications right now.'
-        );
-      } finally {
-        setLoading(false);
-        setRefreshing(false);
-      }
-    },
-    [onUnreadCountChange]
-  );
+  const onUnreadCountChangeRef = useRef(onUnreadCountChange);
+  onUnreadCountChangeRef.current = onUnreadCountChange;
+  const hasLoadedOnceRef = useRef<boolean>(false);
+  const inFlightRef = useRef<boolean>(false);
+
+  const loadNotifications = useCallback(async (isRefresh = false) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    if (isRefresh || hasLoadedOnceRef.current) setIsRefreshing(true);
+    else setIsInitialLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await notificationsService.getNotifications();
+      setNotifications(res.notifications);
+      setUnreadCount(res.unreadCount);
+      hasLoadedOnceRef.current = true;
+      setHasLoadedOnce(true);
+      onUnreadCountChangeRef.current?.(res.unreadCount);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to load notifications right now.'
+      );
+    } finally {
+      inFlightRef.current = false;
+      setIsInitialLoading(false);
+      setIsRefreshing(false);
+    }
+  }, []);
 
   useEffect(() => {
     loadNotifications(false);
@@ -237,16 +261,24 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({
       if (selectedFilter === 'Unread' && item.status !== 'unread') return false;
       if (selectedFilter === 'Read' && item.status !== 'read') return false;
       if (selectedFilter === 'High priority' && item.priority !== 'high') return false;
+      if (
+        selectedTypeFilter &&
+        item.type.trim().toLowerCase() !== selectedTypeFilter.toLowerCase()
+      ) {
+        return false;
+      }
 
       if (!query) return true;
 
+      const visualLabel = getNotificationTypeVisual(item.type).label.toLowerCase();
       return (
         item.title.toLowerCase().includes(query) ||
         item.message.toLowerCase().includes(query) ||
-        item.type.toLowerCase().includes(query)
+        item.type.toLowerCase().includes(query) ||
+        visualLabel.includes(query)
       );
     });
-  }, [notifications, searchQuery, selectedFilter]);
+  }, [notifications, searchQuery, selectedFilter, selectedTypeFilter]);
 
   const todayItems = useMemo(
     () => filteredNotifications.filter((item) => isTodayIso(item.createdAt)),
@@ -260,6 +292,7 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({
 
   const renderNotificationRow = (item: AppNotification, isLast: boolean) => {
     const theme = getNotificationTheme(item);
+    const typeVisual = getNotificationTypeVisual(item.type);
     const vehicleText = item.vehicleId
       ? formatVehicleRefLabel(item.vehicleId, '')
       : '';
@@ -277,8 +310,8 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({
             item.status === 'unread' ? { backgroundColor: '#f8fbff' } : null,
           ]}
         >
-          <View style={[styles.notifIconBox, { backgroundColor: theme.iconBg }]}>
-            <Ionicons name={theme.icon} size={18} color={theme.text} />
+          <View style={[styles.notifIconBox, { backgroundColor: typeVisual.bg }]}>
+            <Ionicons name={typeVisual.icon} size={18} color={typeVisual.color} />
           </View>
 
           <View style={styles.notifContentCol}>
@@ -291,16 +324,38 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({
               {vehicleText ? `${vehicleText} · ${item.message}` : item.message}
             </Text>
 
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 6 }}>
-              <View
-                style={[
-                  styles.statusPill,
-                  { backgroundColor: theme.bg, borderColor: theme.border },
-                ]}
-              >
-                <Text style={[styles.statusPillText, { color: theme.text }]}>
-                  {theme.badgeLabel}
-                </Text>
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 6,
+                marginTop: 6,
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                <View
+                  style={[
+                    styles.statusPill,
+                    { backgroundColor: typeVisual.bg, borderColor: typeVisual.border },
+                  ]}
+                >
+                  <Text style={[styles.statusPillText, { color: typeVisual.color }]}>
+                    {typeVisual.label}
+                  </Text>
+                </View>
+
+                <View
+                  style={[
+                    styles.statusPill,
+                    { backgroundColor: theme.bg, borderColor: theme.border },
+                  ]}
+                >
+                  <Text style={[styles.statusPillText, { color: theme.text }]}>
+                    {theme.badgeLabel}
+                  </Text>
+                </View>
               </View>
 
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
@@ -343,14 +398,7 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({
         />
 
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={[styles.headerIconButton, styles.headerIconButtonActive]}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications" size={20} color="#0056A2" />
-            <View style={styles.notificationDot} />
-          </TouchableOpacity>
+          <NotificationBellButton unreadCount={unreadCount} active />
 
           <TouchableOpacity
             style={styles.headerIconButton}
@@ -371,7 +419,7 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({
         keyboardShouldPersistTaps="handled"
         refreshControl={
           <RefreshControl
-            refreshing={refreshing}
+            refreshing={isRefreshing}
             onRefresh={() => loadNotifications(true)}
             tintColor="#0056A2"
           />
@@ -398,30 +446,53 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({
               : 'All caught up · Stay ahead of maintenance, verification and access activity.'}
           </Text>
 
-          {unreadCount > 0 ? (
-            <TouchableOpacity
-              style={{
-                marginTop: 8,
-                alignSelf: 'flex-start',
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 6,
-                paddingHorizontal: 10,
-                paddingVertical: 6,
-                borderRadius: 8,
-                backgroundColor: '#ebf5ff',
-                borderWidth: 1,
-                borderColor: '#bfdbfe',
-              }}
-              onPress={handleMarkAllRead}
-              disabled={markingAll}
-            >
-              <Ionicons name="checkmark-done-outline" size={14} color="#0056A2" />
-              <Text style={{ fontSize: 12, fontWeight: '700', color: '#0056A2' }}>
-                {markingAll ? 'Marking read...' : 'Mark all read'}
-              </Text>
-            </TouchableOpacity>
-          ) : null}
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+            {onSettingsPress ? (
+              <TouchableOpacity
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: 8,
+                  backgroundColor: '#ffffff',
+                  borderWidth: 1,
+                  borderColor: '#cbd5e1',
+                }}
+                onPress={onSettingsPress}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="settings-outline" size={14} color="#334155" />
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155' }}>
+                  Settings
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+
+            {unreadCount > 0 ? (
+              <TouchableOpacity
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: 8,
+                  backgroundColor: '#ebf5ff',
+                  borderWidth: 1,
+                  borderColor: '#bfdbfe',
+                }}
+                onPress={handleMarkAllRead}
+                disabled={markingAll}
+              >
+                <Ionicons name="checkmark-done-outline" size={14} color="#0056A2" />
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#0056A2' }}>
+                  {markingAll ? 'Marking read...' : 'Mark all read'}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
         </View>
 
         {/* 3. SEARCH */}
@@ -454,6 +525,38 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({
               </TouchableOpacity>
             ) : null}
           </View>
+        </View>
+
+        {/* TYPE FILTER CHIPS */}
+        <View style={styles.filtersPanel}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filtersRow}
+          >
+            {OWNER_NOTIFICATION_TYPE_FILTERS.map((opt) => {
+              const isActive = selectedTypeFilter === opt.value;
+              return (
+                <Pressable
+                  key={opt.value || 'all-types'}
+                  style={[
+                    styles.filterChip,
+                    isActive ? styles.filterChipActive : null,
+                  ]}
+                  onPress={() => setSelectedTypeFilter(opt.value)}
+                >
+                  <Text
+                    style={[
+                      styles.filterChipText,
+                      isActive ? styles.filterChipTextActive : null,
+                    ]}
+                  >
+                    {opt.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
         </View>
 
         {/* INLINE OPTIONAL FILTERS PANEL (TOGGLED BY FILTERS BUTTON) */}
@@ -490,13 +593,25 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({
           </View>
         ) : null}
 
-        {/* 4. LOADING / ERROR / TODAY & EARLIER CARDS (OR EMPTY STATE) */}
-        {loading ? (
-          <View style={styles.emptyCard}>
-            <ActivityIndicator size="large" color="#0056A2" />
-            <Text style={styles.emptySubtitle}>Loading notifications...</Text>
+        {isRefreshing && hasLoadedOnce ? (
+          <InlineRefreshBar label="Updating notifications..." />
+        ) : null}
+
+        {errorMsg && hasLoadedOnce ? (
+          <View style={{ marginBottom: 12 }}>
+            <InlineNotice
+              tone="error"
+              message={errorMsg}
+              actionLabel="Retry"
+              onAction={() => loadNotifications(true)}
+            />
           </View>
-        ) : errorMsg ? (
+        ) : null}
+
+        {/* 4. LOADING / ERROR / TODAY & EARLIER CARDS (OR EMPTY STATE) */}
+        {isInitialLoading && !hasLoadedOnce ? (
+          <SkeletonCardList count={3} compact />
+        ) : errorMsg && !hasLoadedOnce ? (
           <View style={styles.emptyCard}>
             <View style={styles.emptyIconCircle}>
               <Ionicons name="alert-circle-outline" size={26} color="#dc2626" />
@@ -532,6 +647,7 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({
                 onPress={() => {
                   setSearchQuery('');
                   setSelectedFilter('All');
+                  setSelectedTypeFilter('');
                 }}
                 activeOpacity={0.85}
               >
@@ -713,8 +829,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
@@ -726,17 +842,6 @@ const styles = StyleSheet.create({
   headerIconButtonActive: {
     backgroundColor: '#ebf5ff',
     borderColor: '#bfdbfe',
-  },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
   },
   scrollView: {
     flex: 1,

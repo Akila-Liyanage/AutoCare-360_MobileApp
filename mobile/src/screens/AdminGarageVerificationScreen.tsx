@@ -541,7 +541,7 @@ export const AdminGarageVerificationScreen: React.FC<
       >
         <KeyboardAvoidingView
           style={styles.modalOverlay}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         >
           <View style={styles.modalPanel}>
             <View style={styles.modalHeader}>

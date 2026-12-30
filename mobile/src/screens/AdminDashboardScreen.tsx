@@ -1,6 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Image,
   RefreshControl,
   ScrollView,
@@ -8,6 +7,7 @@ import {
   Text,
   TouchableOpacity,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -15,12 +15,21 @@ import { Ionicons } from '@expo/vector-icons';
 import { adminService } from '../services/admin.service';
 import { ApiError } from '../types/api.types';
 import { AdminAnalytics, AdminStats } from '../types/domain.types';
+import {
+  getResponsiveColumns,
+  InlineNotice,
+  InlineRefreshBar,
+  NotificationBellButton,
+  SkeletonCardList,
+} from '../components/ui';
 
 export interface AdminDashboardScreenProps {
   adminName?: string;
   adminEmail?: string;
+  unreadNotificationsCount?: number;
   onUsersPress?: () => void;
   onGaragesPress?: () => void;
+  onNotificationsPress?: () => void;
   onAuditLogsPress?: () => void;
   onMenuPress?: () => void;
   onLogoutPress?: () => void;
@@ -29,61 +38,82 @@ export interface AdminDashboardScreenProps {
 export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
   adminName,
   adminEmail,
+  unreadNotificationsCount = 0,
   onUsersPress,
   onGaragesPress,
+  onNotificationsPress,
   onAuditLogsPress,
   onMenuPress,
   onLogoutPress,
 }) => {
+  const { width: windowWidth } = useWindowDimensions();
+  const isCompactWidth = getResponsiveColumns(windowWidth, 2) === 1;
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [analytics, setAnalytics] = useState<AdminAnalytics | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState<boolean>(false);
+  const [isInitialLoading, setIsInitialLoading] = useState<boolean>(true);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [forbiddenMsg, setForbiddenMsg] = useState<string | null>(null);
+  const hasLoadedOnceRef = useRef<boolean>(false);
+  const inFlightRef = useRef<boolean>(false);
 
   const loadDashboard = useCallback(async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    if (isRefresh || hasLoadedOnceRef.current) setIsRefreshing(true);
+    else setIsInitialLoading(true);
     setErrorMsg(null);
     setForbiddenMsg(null);
 
-    const [statsRes, analyticsRes] = await Promise.allSettled([
-      adminService.getStats(),
-      adminService.getUserAnalytics(),
-    ]);
+    try {
+      const [statsRes, analyticsRes] = await Promise.allSettled([
+        adminService.getStats(),
+        adminService.getUserAnalytics(),
+      ]);
 
-    if (statsRes.status === 'fulfilled') {
-      setStats(statsRes.value);
-    } else {
-      const err = statsRes.reason;
-      if (err instanceof ApiError && err.status === 403) {
-        setForbiddenMsg(
-          err.message || 'Administrator access is required to view platform statistics.'
-        );
+      let anyFulfilled = false;
+
+      if (statsRes.status === 'fulfilled') {
+        setStats(statsRes.value);
+        anyFulfilled = true;
       } else {
-        setErrorMsg(
-          err instanceof ApiError
-            ? err.message
-            : 'Unable to load platform statistics right now.'
+        const err = statsRes.reason;
+        if (err instanceof ApiError && err.status === 403) {
+          setForbiddenMsg(
+            err.message || 'Administrator access is required to view platform statistics.'
+          );
+        } else {
+          setErrorMsg(
+            err instanceof ApiError
+              ? err.message
+              : 'Unable to load platform statistics right now.'
+          );
+        }
+      }
+
+      if (analyticsRes.status === 'fulfilled') {
+        setAnalytics(analyticsRes.value);
+        anyFulfilled = true;
+      } else if (
+        analyticsRes.reason instanceof ApiError &&
+        analyticsRes.reason.status === 403
+      ) {
+        setForbiddenMsg(
+          analyticsRes.reason.message ||
+            'Administrator access is required to view user analytics.'
         );
       }
-    }
 
-    if (analyticsRes.status === 'fulfilled') {
-      setAnalytics(analyticsRes.value);
-    } else if (
-      analyticsRes.reason instanceof ApiError &&
-      analyticsRes.reason.status === 403
-    ) {
-      setForbiddenMsg(
-        analyticsRes.reason.message ||
-          'Administrator access is required to view user analytics.'
-      );
+      if (anyFulfilled) {
+        hasLoadedOnceRef.current = true;
+        setHasLoadedOnce(true);
+      }
+    } finally {
+      inFlightRef.current = false;
+      setIsInitialLoading(false);
+      setIsRefreshing(false);
     }
-
-    setLoading(false);
-    setRefreshing(false);
   }, []);
 
   useEffect(() => {
@@ -117,6 +147,10 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
         />
 
         <View style={styles.headerActions}>
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
+            onPress={onNotificationsPress}
+          />
           <TouchableOpacity
             style={styles.headerIconButton}
             onPress={() => onLogoutPress?.()}
@@ -142,7 +176,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
-            refreshing={refreshing}
+            refreshing={isRefreshing}
             onRefresh={() => loadDashboard(true)}
             tintColor="#0056A2"
           />
@@ -174,12 +208,9 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
             <Text style={styles.errorTitle}>Access Denied</Text>
             <Text style={styles.errorText}>{forbiddenMsg}</Text>
           </View>
-        ) : loading ? (
-          <View style={styles.loadingCard}>
-            <ActivityIndicator size="large" color="#0056A2" />
-            <Text style={styles.loadingText}>Loading platform metrics...</Text>
-          </View>
-        ) : errorMsg && !stats && !analytics ? (
+        ) : isInitialLoading && !hasLoadedOnce ? (
+          <SkeletonCardList count={2} />
+        ) : errorMsg && !hasLoadedOnce ? (
           <View style={styles.errorCard}>
             <Ionicons name="alert-circle-outline" size={24} color="#dc2626" />
             <Text style={styles.errorTitle}>Unable to Load Dashboard</Text>
@@ -194,10 +225,18 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
           </View>
         ) : (
           <>
+            {isRefreshing && hasLoadedOnce ? (
+              <InlineRefreshBar label="Updating platform metrics..." />
+            ) : null}
+
             {errorMsg ? (
-              <View style={styles.inlineWarning}>
-                <Ionicons name="alert-circle-outline" size={16} color="#b45309" />
-                <Text style={styles.inlineWarningText}>{errorMsg}</Text>
+              <View style={{ marginBottom: 12 }}>
+                <InlineNotice
+                  tone="warning"
+                  message={errorMsg}
+                  actionLabel="Retry"
+                  onAction={() => loadDashboard(true)}
+                />
               </View>
             ) : null}
 
@@ -260,7 +299,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
             </View>
 
             <View style={styles.kpiGrid}>
-              <View style={styles.kpiCard}>
+              <View style={[styles.kpiCard, isCompactWidth ? { width: '100%' } : null]}>
                 <View style={[styles.kpiIcon, { backgroundColor: '#eff6ff' }]}>
                   <Ionicons name="people-outline" size={18} color="#0056A2" />
                 </View>
@@ -268,7 +307,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                 <Text style={styles.kpiLabel}>Total Users</Text>
               </View>
 
-              <View style={styles.kpiCard}>
+              <View style={[styles.kpiCard, isCompactWidth ? { width: '100%' } : null]}>
                 <View style={[styles.kpiIcon, { backgroundColor: '#e0f2fe' }]}>
                   <Ionicons name="car-sport-outline" size={18} color="#00B4EB" />
                 </View>
@@ -276,7 +315,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                 <Text style={styles.kpiLabel}>Vehicle Owners</Text>
               </View>
 
-              <View style={styles.kpiCard}>
+              <View style={[styles.kpiCard, isCompactWidth ? { width: '100%' } : null]}>
                 <View style={[styles.kpiIcon, { backgroundColor: '#f0fdf4' }]}>
                   <Ionicons name="construct-outline" size={18} color="#50B748" />
                 </View>
@@ -284,7 +323,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                 <Text style={styles.kpiLabel}>Garages</Text>
               </View>
 
-              <View style={styles.kpiCard}>
+              <View style={[styles.kpiCard, isCompactWidth ? { width: '100%' } : null]}>
                 <View style={[styles.kpiIcon, { backgroundColor: '#fffbeb' }]}>
                   <Ionicons name="shield-outline" size={18} color="#b45309" />
                 </View>
@@ -416,6 +455,32 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
 
               <TouchableOpacity
                 style={styles.actionRow}
+                onPress={() => onNotificationsPress?.()}
+                activeOpacity={0.8}
+              >
+                <View style={[styles.actionIcon, { backgroundColor: '#fffbeb' }]}>
+                  <Ionicons
+                    name="notifications-outline"
+                    size={18}
+                    color="#b45309"
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.actionTitle}>
+                    Admin Notifications
+                    {unreadNotificationsCount > 0
+                      ? ` (${unreadNotificationsCount} unread)`
+                      : ''}
+                  </Text>
+                  <Text style={styles.actionSubtitle}>
+                    Review verification alerts and system notifications
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={17} color="#94a3b8" />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.actionRow}
                 onPress={() => onAuditLogsPress?.()}
                 activeOpacity={0.8}
               >
@@ -459,8 +524,14 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
       </ScrollView>
 
       {/* BOTTOM ADMIN NAVIGATION */}
-      <View style={styles.bottomTabBar}>
-        <TouchableOpacity style={styles.tabItem} activeOpacity={0.7}>
+      <View style={styles.bottomTabBar} accessibilityRole="tablist">
+        <TouchableOpacity
+          style={styles.tabItem}
+          activeOpacity={0.7}
+          accessibilityRole="tab"
+          accessibilityLabel="Dashboard"
+          accessibilityState={{ selected: true }}
+        >
           <Ionicons name="grid" size={20} color="#0056A2" />
           <Text style={[styles.tabLabel, styles.tabLabelActive]}>Dashboard</Text>
         </TouchableOpacity>
@@ -468,6 +539,9 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
           style={styles.tabItem}
           onPress={() => onUsersPress?.()}
           activeOpacity={0.7}
+          accessibilityRole="tab"
+          accessibilityLabel="Users"
+          accessibilityState={{ selected: false }}
         >
           <Ionicons name="people-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Users</Text>
@@ -476,6 +550,9 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
           style={styles.tabItem}
           onPress={() => onGaragesPress?.()}
           activeOpacity={0.7}
+          accessibilityRole="tab"
+          accessibilityLabel="Garages"
+          accessibilityState={{ selected: false }}
         >
           <Ionicons name="shield-checkmark-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Garages</Text>
@@ -484,6 +561,9 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
           style={styles.tabItem}
           onPress={() => onAuditLogsPress?.()}
           activeOpacity={0.7}
+          accessibilityRole="tab"
+          accessibilityLabel="Audit Logs"
+          accessibilityState={{ selected: false }}
         >
           <Ionicons name="document-text-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Audit Logs</Text>
@@ -722,7 +802,7 @@ const styles = StyleSheet.create({
     borderTopColor: '#e2e8f0',
     paddingVertical: 8,
   },
-  tabItem: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
+  tabItem: { flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center', gap: 3 },
   tabLabel: { fontSize: 11, fontWeight: '600', color: '#64748b' },
   tabLabelActive: { color: '#0056A2', fontWeight: '700' },
 });
