@@ -1,6 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   RefreshControl,
   StyleSheet,
   Text,
@@ -21,6 +20,12 @@ import {
   formatVehicleRefLabel,
   ServiceRecord,
 } from '../types/domain.types';
+import {
+  InlineNotice,
+  InlineRefreshBar,
+  NotificationBellButton,
+  SkeletonCardList,
+} from '../components/ui';
 
 export type RecordFilter = 'All' | 'Verified Garage' | 'Self-Reported';
 
@@ -40,42 +45,55 @@ const getSourceVisual = (
 };
 
 export type RecordsScreenProps = {
+  unreadNotificationsCount?: number;
   onHomePress: () => void;
   onVehiclesPress: () => void;
   onProfilePress: () => void;
   onMaintenanceHistoryPress?: () => void;
   onAddManualServicePress?: () => void;
+  onScanServiceQrPress?: () => void;
   onTransferRecordsPress?: () => void;
   onExpenseTrackingPress?: () => void;
+  onDocumentsPress?: () => void;
   onNotificationsPress?: () => void;
   onMenuPress?: () => void;
 };
 
 export const RecordsScreen: React.FC<RecordsScreenProps> = ({
+  unreadNotificationsCount = 0,
   onHomePress,
   onVehiclesPress,
   onProfilePress,
   onMaintenanceHistoryPress,
   onAddManualServicePress,
+  onScanServiceQrPress,
   onTransferRecordsPress,
   onExpenseTrackingPress,
+  onDocumentsPress,
   onNotificationsPress,
   onMenuPress,
 }) => {
   const [records, setRecords] = useState<ServiceRecord[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState<boolean>(false);
+  const [isInitialLoading, setIsInitialLoading] = useState<boolean>(true);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [selectedFilter, setSelectedFilter] = useState<RecordFilter>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const hasLoadedOnceRef = useRef<boolean>(false);
+  const inFlightRef = useRef<boolean>(false);
 
   const loadRecords = useCallback(async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    if (isRefresh || hasLoadedOnceRef.current) setIsRefreshing(true);
+    else setIsInitialLoading(true);
     setErrorMsg(null);
     try {
       const list = await servicesService.getServices();
       setRecords(list);
+      hasLoadedOnceRef.current = true;
+      setHasLoadedOnce(true);
     } catch (err) {
       setErrorMsg(
         err instanceof ApiError
@@ -83,14 +101,17 @@ export const RecordsScreen: React.FC<RecordsScreenProps> = ({
           : 'Unable to load service records right now.'
       );
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      inFlightRef.current = false;
+      setIsInitialLoading(false);
+      setIsRefreshing(false);
     }
   }, []);
 
   useEffect(() => {
     loadRecords(false);
   }, [loadRecords]);
+
+  const showNeutralSummary = isInitialLoading && !hasLoadedOnce;
 
   const summaryMetrics = useMemo(() => {
     const verifiedCount = records.filter(
@@ -103,34 +124,34 @@ export const RecordsScreen: React.FC<RecordsScreenProps> = ({
     return [
       {
         label: 'Total Records',
-        value: String(records.length),
+        value: showNeutralSummary ? '—' : String(records.length),
         accentColor: '#0056A2',
         icon: 'document-text-outline' as const,
         iconBg: '#ebf5ff',
       },
       {
         label: 'Verified Garages',
-        value: String(verifiedCount),
+        value: showNeutralSummary ? '—' : String(verifiedCount),
         accentColor: '#16a34a',
         icon: 'shield-checkmark-outline' as const,
         iconBg: '#f0fdf4',
       },
       {
         label: 'Self-Reported',
-        value: String(selfCount),
+        value: showNeutralSummary ? '—' : String(selfCount),
         accentColor: '#0891b2',
         icon: 'person-outline' as const,
         iconBg: '#e0f7fa',
       },
       {
         label: 'Logged Spend',
-        value: formatLkr(totalSpend),
+        value: showNeutralSummary ? '—' : formatLkr(totalSpend),
         accentColor: '#475569',
         icon: 'wallet-outline' as const,
         iconBg: '#f1f5f9',
       },
     ];
-  }, [records]);
+  }, [records, showNeutralSummary]);
 
   const filteredRecords = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -183,15 +204,10 @@ export const RecordsScreen: React.FC<RecordsScreenProps> = ({
         />
 
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
-            onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
-          </TouchableOpacity>
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
+            onPress={onNotificationsPress}
+          />
 
           <TouchableOpacity
             style={styles.headerIconButton}
@@ -212,7 +228,7 @@ export const RecordsScreen: React.FC<RecordsScreenProps> = ({
         keyboardShouldPersistTaps="handled"
         refreshControl={
           <RefreshControl
-            refreshing={refreshing}
+            refreshing={isRefreshing}
             onRefresh={() => loadRecords(true)}
             tintColor="#0056A2"
           />
@@ -239,6 +255,19 @@ export const RecordsScreen: React.FC<RecordsScreenProps> = ({
           </Text>
 
           <View style={styles.secondaryActionsRow}>
+            {onScanServiceQrPress ? (
+              <TouchableOpacity
+                style={styles.transferSecondaryButton}
+                onPress={onScanServiceQrPress}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="qr-code-outline" size={14} color="#0056A2" />
+                <Text style={styles.transferSecondaryButtonText}>
+                  Scan Service QR
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+
             {onAddManualServicePress ? (
               <TouchableOpacity
                 style={styles.transferSecondaryButton}
@@ -273,6 +302,19 @@ export const RecordsScreen: React.FC<RecordsScreenProps> = ({
                 Expense tracking
               </Text>
             </TouchableOpacity>
+
+            {onDocumentsPress ? (
+              <TouchableOpacity
+                style={styles.transferSecondaryButton}
+                onPress={onDocumentsPress}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="folder-open-outline" size={14} color="#0056A2" />
+                <Text style={styles.transferSecondaryButtonText}>
+                  Vehicle documents
+                </Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
         </View>
 
@@ -350,13 +392,25 @@ export const RecordsScreen: React.FC<RecordsScreenProps> = ({
           })}
         </ScrollView>
 
-        {/* 6. LOADING / ERROR / RECORD LIST */}
-        {loading ? (
-          <View style={styles.emptyCard}>
-            <ActivityIndicator size="large" color="#0056A2" />
-            <Text style={styles.emptySubtitle}>Loading vehicle records...</Text>
+        {isRefreshing && hasLoadedOnce ? (
+          <InlineRefreshBar label="Updating records..." />
+        ) : null}
+
+        {errorMsg && hasLoadedOnce ? (
+          <View style={{ marginBottom: 12 }}>
+            <InlineNotice
+              tone="error"
+              message={errorMsg}
+              actionLabel="Retry"
+              onAction={() => loadRecords(true)}
+            />
           </View>
-        ) : errorMsg ? (
+        ) : null}
+
+        {/* 6. LOADING / ERROR / RECORD LIST */}
+        {isInitialLoading && !hasLoadedOnce ? (
+          <SkeletonCardList count={2} />
+        ) : errorMsg && !hasLoadedOnce ? (
           <View style={styles.emptyCard}>
             <View style={styles.emptyIconCircle}>
               <Ionicons name="alert-circle-outline" size={28} color="#dc2626" />
@@ -481,6 +535,27 @@ export const RecordsScreen: React.FC<RecordsScreenProps> = ({
                   </View>
 
                   <View style={styles.divider} />
+                  {record.invoiceNumber ? (
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        paddingVertical: 6,
+                      }}
+                    >
+                      <Ionicons name="receipt-outline" size={13} color="#0056A2" />
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: '600',
+                          color: '#0056A2',
+                        }}
+                      >
+                        Invoice #{record.invoiceNumber}
+                      </Text>
+                    </View>
+                  ) : null}
                   <View style={styles.footerRow}>
                     <View style={styles.mileagePill}>
                       <Ionicons name="speedometer-outline" size={13} color="#475569" />
@@ -563,8 +638,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
@@ -572,17 +647,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
-  },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
   },
   scrollView: {
     flex: 1,

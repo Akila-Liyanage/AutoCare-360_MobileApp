@@ -1,6 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   RefreshControl,
   StyleSheet,
   Text,
@@ -14,6 +13,12 @@ import { Ionicons } from '@expo/vector-icons';
 import { vehiclesService } from '../services/vehicles.service';
 import { ApiError } from '../types/api.types';
 import { vehicleToVehicleItem } from '../types/domain.types';
+import {
+  InlineNotice,
+  InlineRefreshBar,
+  NotificationBellButton,
+  SkeletonCardList,
+} from '../components/ui';
 
 export type VehicleItem = {
   id: string;
@@ -43,6 +48,7 @@ export type VehicleItem = {
 
 export type VehiclesScreenProps = {
   vehicles?: VehicleItem[];
+  unreadNotificationsCount?: number;
   onVehiclesLoaded?: (vehicles: VehicleItem[]) => void;
   onHomePress: () => void;
   onRecordsPress?: () => void;
@@ -56,6 +62,7 @@ export type VehiclesScreenProps = {
 
 export const VehiclesScreen: React.FC<VehiclesScreenProps> = ({
   vehicles: initialVehicles,
+  unreadNotificationsCount = 0,
   onVehiclesLoaded,
   onHomePress,
   onRecordsPress,
@@ -66,42 +73,53 @@ export const VehiclesScreen: React.FC<VehiclesScreenProps> = ({
   onNotificationsPress,
   onMenuPress,
 }) => {
+  const hasInitialData = (initialVehicles?.length ?? 0) > 0;
   const [vehicles, setVehicles] = useState<VehicleItem[]>(initialVehicles ?? []);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState<boolean>(hasInitialData);
+  const [isInitialLoading, setIsInitialLoading] = useState<boolean>(!hasInitialData);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const loadVehicles = useCallback(
-    async (isRefresh = false) => {
-      if (isRefresh) {
-        setRefreshing(true);
-      } else {
-        setLoading(true);
-      }
-      setErrorMsg(null);
-      try {
-        const list = await vehiclesService.getVehicles();
-        const mapped = list.map(vehicleToVehicleItem);
-        setVehicles(mapped);
-        onVehiclesLoaded?.(mapped);
-      } catch (err) {
-        setErrorMsg(
-          err instanceof ApiError
-            ? err.message
-            : 'Unable to load your vehicles right now.'
-        );
-      } finally {
-        setLoading(false);
-        setRefreshing(false);
-      }
-    },
-    [onVehiclesLoaded]
-  );
+  const onVehiclesLoadedRef = useRef(onVehiclesLoaded);
+  onVehiclesLoadedRef.current = onVehiclesLoaded;
+  const hasLoadedOnceRef = useRef<boolean>(hasInitialData);
+  const inFlightRef = useRef<boolean>(false);
+
+  const loadVehicles = useCallback(async (isRefresh = false) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+
+    if (isRefresh || hasLoadedOnceRef.current) {
+      setIsRefreshing(true);
+    } else {
+      setIsInitialLoading(true);
+    }
+    setErrorMsg(null);
+    try {
+      const list = await vehiclesService.getVehicles();
+      const mapped = list.map(vehicleToVehicleItem);
+      setVehicles(mapped);
+      hasLoadedOnceRef.current = true;
+      setHasLoadedOnce(true);
+      onVehiclesLoadedRef.current?.(mapped);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to load your vehicles right now.'
+      );
+    } finally {
+      inFlightRef.current = false;
+      setIsInitialLoading(false);
+      setIsRefreshing(false);
+    }
+  }, []);
 
   useEffect(() => {
-    loadVehicles(false);
+    loadVehicles(hasLoadedOnceRef.current);
   }, [loadVehicles]);
 
+  const showNeutralSummary = isInitialLoading && !hasLoadedOnce;
   const registeredCount = vehicles.length;
   const verifiedPassportsCount = vehicles.filter(
     (item) => item.backendStatus !== 'inactive'
@@ -123,15 +141,10 @@ export const VehiclesScreen: React.FC<VehiclesScreenProps> = ({
         />
 
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
-            onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
-          </TouchableOpacity>
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
+            onPress={onNotificationsPress}
+          />
 
           <TouchableOpacity
             style={styles.headerIconButton}
@@ -151,7 +164,7 @@ export const VehiclesScreen: React.FC<VehiclesScreenProps> = ({
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
-            refreshing={refreshing}
+            refreshing={isRefreshing}
             onRefresh={() => loadVehicles(true)}
             tintColor="#0056A2"
           />
@@ -182,32 +195,46 @@ export const VehiclesScreen: React.FC<VehiclesScreenProps> = ({
         {/* 3. VEHICLE SUMMARY / COUNT */}
         <View style={styles.summaryRow}>
           <View style={styles.summaryCard}>
-            <Text style={styles.summaryValue}>{registeredCount}</Text>
+            <Text style={styles.summaryValue}>
+              {showNeutralSummary ? '—' : registeredCount}
+            </Text>
             <Text style={styles.summaryLabel}>Registered Vehicles</Text>
           </View>
 
           <View style={styles.summaryCard}>
             <Text style={[styles.summaryValue, styles.summaryValueGreen]}>
-              {verifiedPassportsCount}
+              {showNeutralSummary ? '—' : verifiedPassportsCount}
             </Text>
             <Text style={styles.summaryLabel}>Verified Passports</Text>
           </View>
 
           <View style={styles.summaryCard}>
             <Text style={[styles.summaryValue, styles.summaryValueMuted]}>
-              {activeAlertsCount}
+              {showNeutralSummary ? '—' : activeAlertsCount}
             </Text>
             <Text style={styles.summaryLabel}>Active Alerts</Text>
           </View>
         </View>
 
-        {/* 4. LOADING / ERROR / VEHICLE CARDS / EMPTY STATE */}
-        {loading ? (
-          <View style={styles.emptyCard}>
-            <ActivityIndicator size="large" color="#0056A2" />
-            <Text style={styles.emptySubtitle}>Loading your vehicles...</Text>
+        {isRefreshing && hasLoadedOnce ? (
+          <InlineRefreshBar label="Updating vehicles..." />
+        ) : null}
+
+        {errorMsg && hasLoadedOnce ? (
+          <View style={{ marginBottom: 12 }}>
+            <InlineNotice
+              tone="error"
+              message={errorMsg}
+              actionLabel="Retry"
+              onAction={() => loadVehicles(true)}
+            />
           </View>
-        ) : errorMsg ? (
+        ) : null}
+
+        {/* 4. LOADING / ERROR / VEHICLE CARDS / EMPTY STATE */}
+        {isInitialLoading && !hasLoadedOnce ? (
+          <SkeletonCardList count={2} />
+        ) : errorMsg && !hasLoadedOnce ? (
           <View style={styles.emptyCard}>
             <View style={styles.emptyIconCircle}>
               <Ionicons name="alert-circle-outline" size={30} color="#dc2626" />
@@ -321,17 +348,26 @@ export const VehiclesScreen: React.FC<VehiclesScreenProps> = ({
       </ScrollView>
 
       {/* 5. BOTTOM NAVIGATION */}
-      <View style={styles.bottomTabBar}>
+      <View style={styles.bottomTabBar} accessibilityRole="tablist">
         <TouchableOpacity
           style={styles.tabItem}
           onPress={onHomePress}
           activeOpacity={0.7}
+          accessibilityRole="tab"
+          accessibilityLabel="Home"
+          accessibilityState={{ selected: false }}
         >
           <Ionicons name="home-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Home</Text>
         </TouchableOpacity>
 
-        <TouchableOpacity style={styles.tabItem} activeOpacity={0.7}>
+        <TouchableOpacity
+          style={styles.tabItem}
+          activeOpacity={0.7}
+          accessibilityRole="tab"
+          accessibilityLabel="Vehicles"
+          accessibilityState={{ selected: true }}
+        >
           <Ionicons name="car" size={20} color="#0056A2" />
           <Text style={[styles.tabLabel, styles.tabLabelActive]}>Vehicles</Text>
         </TouchableOpacity>
@@ -340,6 +376,9 @@ export const VehiclesScreen: React.FC<VehiclesScreenProps> = ({
           style={styles.tabItem}
           onPress={onRecordsPress}
           activeOpacity={0.7}
+          accessibilityRole="tab"
+          accessibilityLabel="Records"
+          accessibilityState={{ selected: false }}
         >
           <Ionicons name="document-text-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Records</Text>
@@ -349,6 +388,9 @@ export const VehiclesScreen: React.FC<VehiclesScreenProps> = ({
           style={styles.tabItem}
           onPress={onProfilePress}
           activeOpacity={0.7}
+          accessibilityRole="tab"
+          accessibilityLabel="Profile"
+          accessibilityState={{ selected: false }}
         >
           <Ionicons name="person-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Profile</Text>
@@ -383,8 +425,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
@@ -392,17 +434,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
-  },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
   },
   scrollView: {
     flex: 1,

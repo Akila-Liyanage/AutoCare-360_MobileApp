@@ -31,6 +31,7 @@ import {
   VehicleType,
   vehicleToVehicleItem,
 } from '../types/domain.types';
+import { NotificationBellButton } from '../components/ui';
 
 const CATEGORY_OPTIONS: VehicleType[] = [
   'Sedan',
@@ -73,6 +74,7 @@ export type AddVehicleScreenProps = {
   mode?: 'create' | 'edit';
   initialVehicle?: VehicleItem | null;
   ownerProfile?: OwnerProfileData;
+  unreadNotificationsCount?: number;
   onBack: () => void;
   onCancel: () => void;
   onSave: (vehicle: VehicleItem) => void;
@@ -100,6 +102,7 @@ export const AddVehicleScreen: React.FC<AddVehicleScreenProps> = ({
   mode = 'create',
   initialVehicle,
   ownerProfile = DEFAULT_OWNER_PROFILE,
+  unreadNotificationsCount = 0,
   onBack,
   onCancel,
   onSave,
@@ -374,15 +377,10 @@ export const AddVehicleScreen: React.FC<AddVehicleScreenProps> = ({
         />
 
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
             onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
-          </TouchableOpacity>
+          />
 
           <TouchableOpacity
             style={styles.headerIconButton}
@@ -397,7 +395,7 @@ export const AddVehicleScreen: React.FC<AddVehicleScreenProps> = ({
 
       <KeyboardAvoidingView
         style={styles.keyboardContainer}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <ScrollView
           style={styles.scrollView}
@@ -1193,8 +1191,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
@@ -1202,17 +1200,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
-  },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
   },
   keyboardContainer: {
     flex: 1,

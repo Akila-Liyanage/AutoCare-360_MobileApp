@@ -23,6 +23,7 @@ import {
   PickedFileAsset,
   validateImageAsset,
 } from '../utils/media';
+import { NotificationBellButton } from '../components/ui';
 
 export type OwnerProfileData = {
   ownerId?: string;
@@ -87,6 +88,7 @@ const LANGUAGE_OPTIONS = ['English', 'Sinhala', 'Tamil'];
 
 export type EditProfileScreenProps = {
   initialProfile?: OwnerProfileData;
+  unreadNotificationsCount?: number;
   onBack: () => void;
   onCancel: () => void;
   onSave: (updatedProfile: OwnerProfileData) => void | Promise<void>;
@@ -107,6 +109,7 @@ type FormErrors = {
 
 export const EditProfileScreen: React.FC<EditProfileScreenProps> = ({
   initialProfile = DEFAULT_OWNER_PROFILE,
+  unreadNotificationsCount = 0,
   onBack,
   onCancel,
   onSave,
@@ -132,7 +135,7 @@ export const EditProfileScreen: React.FC<EditProfileScreenProps> = ({
   const [primaryRegion, setPrimaryRegion] = useState<string>(
     sanitizeEditableValue(initialProfile.primaryRegion)
   );
-  const { uploadProfileImage } = useAuth();
+  const { uploadProfileImage, updateProfile } = useAuth();
   const [languageMenuOpen, setLanguageMenuOpen] = useState<boolean>(false);
   const [errors, setErrors] = useState<FormErrors>({});
   const [isSaving, setIsSaving] = useState<boolean>(false);
@@ -298,15 +301,10 @@ export const EditProfileScreen: React.FC<EditProfileScreenProps> = ({
         />
 
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
             onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
-          </TouchableOpacity>
+          />
 
           <TouchableOpacity
             style={styles.headerIconButton}
@@ -321,7 +319,7 @@ export const EditProfileScreen: React.FC<EditProfileScreenProps> = ({
 
       <KeyboardAvoidingView
         style={styles.keyboardContainer}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <ScrollView
           style={styles.scrollView}
@@ -380,7 +378,7 @@ export const EditProfileScreen: React.FC<EditProfileScreenProps> = ({
                 JPG, PNG, or WEBP up to 5 MB. Uploaded directly to your AutoCare 360 profile.
               </Text>
 
-              <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10, marginTop: 4 }}>
                 <TouchableOpacity
                   style={styles.changePhotoButton}
                   activeOpacity={0.8}
@@ -406,6 +404,45 @@ export const EditProfileScreen: React.FC<EditProfileScreenProps> = ({
                   <Ionicons name="camera-outline" size={15} color="#0056A2" />
                   <Text style={styles.changePhotoButtonText}>Camera</Text>
                 </TouchableOpacity>
+
+                {avatarUri ? (
+                  <TouchableOpacity
+                    style={[
+                      styles.changePhotoButton,
+                      { borderColor: '#fecaca', backgroundColor: '#fef2f2' },
+                    ]}
+                    activeOpacity={0.8}
+                    disabled={uploadingPhoto}
+                    onPress={async () => {
+                      setUploadingPhoto(true);
+                      setPhotoError(null);
+                      setPhotoSuccess(null);
+                      try {
+                        await updateProfile({ profileImage: '' });
+                        setAvatarUri(undefined);
+                        setPhotoSuccess('Profile photo removed.');
+                      } catch (err) {
+                        setPhotoError(
+                          err instanceof Error
+                            ? err.message
+                            : 'Unable to remove profile photo right now.'
+                        );
+                      } finally {
+                        setUploadingPhoto(false);
+                      }
+                    }}
+                  >
+                    <Ionicons name="trash-outline" size={15} color="#dc2626" />
+                    <Text
+                      style={[
+                        styles.changePhotoButtonText,
+                        { color: '#dc2626' },
+                      ]}
+                    >
+                      Remove
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
               </View>
 
               {photoSuccess ? (
@@ -734,8 +771,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
@@ -743,17 +780,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
-  },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
   },
   keyboardContainer: {
     flex: 1,

@@ -1,6 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   RefreshControl,
   StyleSheet,
   Text,
@@ -18,11 +17,18 @@ import {
   formatLkr,
 } from '../types/domain.types';
 import { VehicleItem } from './VehiclesScreen';
+import {
+  InlineNotice,
+  InlineRefreshBar,
+  NotificationBellButton,
+  SkeletonCardList,
+} from '../components/ui';
 
 const CATEGORY_COLORS = ['#0056A2', '#0891b2', '#0d9488', '#16a34a', '#d97706', '#64748b'];
 
 export type ExpenseTrackingScreenProps = {
   vehicle?: VehicleItem | null;
+  unreadNotificationsCount?: number;
   onBack?: () => void;
   backLabel?: string;
   onHomePress: () => void;
@@ -38,6 +44,7 @@ export type ExpenseTrackingScreenProps = {
 
 export const ExpenseTrackingScreen: React.FC<ExpenseTrackingScreenProps> = ({
   vehicle,
+  unreadNotificationsCount = 0,
   onBack,
   backLabel = 'Back to Records',
   onHomePress,
@@ -51,19 +58,26 @@ export const ExpenseTrackingScreen: React.FC<ExpenseTrackingScreenProps> = ({
   onMenuPress,
 }) => {
   const [summary, setSummary] = useState<ExpenseSummary | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState<boolean>(false);
+  const [isInitialLoading, setIsInitialLoading] = useState<boolean>(true);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const hasLoadedOnceRef = useRef<boolean>(false);
+  const inFlightRef = useRef<boolean>(false);
 
   const loadSummary = useCallback(
     async (isRefresh = false) => {
-      if (isRefresh) setRefreshing(true);
-      else setLoading(true);
+      if (inFlightRef.current) return;
+      inFlightRef.current = true;
+      if (isRefresh || hasLoadedOnceRef.current) setIsRefreshing(true);
+      else setIsInitialLoading(true);
       setErrorMsg(null);
       try {
         const res = await expensesService.getExpenseSummary(vehicle?.id);
         setSummary(res);
+        hasLoadedOnceRef.current = true;
+        setHasLoadedOnce(true);
       } catch (err) {
         setErrorMsg(
           err instanceof ApiError
@@ -71,14 +85,17 @@ export const ExpenseTrackingScreen: React.FC<ExpenseTrackingScreenProps> = ({
             : 'Unable to load expense summary right now.'
         );
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        inFlightRef.current = false;
+        setIsInitialLoading(false);
+        setIsRefreshing(false);
       }
     },
     [vehicle?.id]
   );
 
   useEffect(() => {
+    hasLoadedOnceRef.current = false;
+    setHasLoadedOnce(false);
     loadSummary(false);
   }, [loadSummary]);
 
@@ -166,15 +183,10 @@ export const ExpenseTrackingScreen: React.FC<ExpenseTrackingScreenProps> = ({
         />
 
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
-            onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
-          </TouchableOpacity>
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
+            onPress={onNotificationsPress}
+          />
 
           <TouchableOpacity
             style={styles.headerIconButton}
@@ -194,7 +206,7 @@ export const ExpenseTrackingScreen: React.FC<ExpenseTrackingScreenProps> = ({
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
-            refreshing={refreshing}
+            refreshing={isRefreshing}
             onRefresh={() => loadSummary(true)}
             tintColor="#0056A2"
           />
@@ -248,12 +260,24 @@ export const ExpenseTrackingScreen: React.FC<ExpenseTrackingScreenProps> = ({
           ) : null}
         </View>
 
-        {loading ? (
-          <View style={[styles.card, { alignItems: 'center', paddingVertical: 28, gap: 8 }]}>
-            <ActivityIndicator size="large" color="#0056A2" />
-            <Text style={styles.cardSubtitle}>Loading expense summary...</Text>
+        {isRefreshing && hasLoadedOnce ? (
+          <InlineRefreshBar label="Updating expenses..." />
+        ) : null}
+
+        {errorMsg && hasLoadedOnce ? (
+          <View style={{ marginBottom: 12 }}>
+            <InlineNotice
+              tone="error"
+              message={errorMsg}
+              actionLabel="Retry"
+              onAction={() => loadSummary(true)}
+            />
           </View>
-        ) : errorMsg ? (
+        ) : null}
+
+        {isInitialLoading && !hasLoadedOnce ? (
+          <SkeletonCardList count={2} />
+        ) : errorMsg && !hasLoadedOnce ? (
           <View style={[styles.card, { gap: 10 }]}>
             <Text style={[styles.cardTitle, { color: '#dc2626' }]}>
               Could not load expenses
@@ -473,8 +497,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
@@ -482,17 +506,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
-  },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
   },
   scrollView: {
     flex: 1,

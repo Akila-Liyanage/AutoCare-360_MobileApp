@@ -1,6 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   RefreshControl,
   StyleSheet,
   Text,
@@ -33,18 +32,26 @@ import {
   DocumentPreviewData,
   DocumentPreviewModal,
 } from '../components/DocumentPreviewModal';
+import {
+  InlineNotice,
+  InlineRefreshBar,
+  NotificationBellButton,
+} from '../components/ui';
 
 export type VehicleDetailScreenProps = {
   vehicle: VehicleItem | null;
   ownerProfile?: OwnerProfileData;
+  unreadNotificationsCount?: number;
   onVehicleUpdated?: (updated: VehicleItem) => void;
   onBack: () => void;
   onHomePress: () => void;
   onRecordsPress?: () => void;
   onProfilePress: () => void;
   onEditVehiclePress?: (vehicle: VehicleItem) => void;
+  onDocumentsPress?: (vehicle: VehicleItem) => void;
   onQuotationsPress?: (vehicle: VehicleItem) => void;
   onAddManualServicePress?: (vehicle: VehicleItem) => void;
+  onScanServiceQrPress?: () => void;
   onViewCompleteHistoryPress?: () => void;
   onTransferRecordsPress?: () => void;
   onExpenseTrackingPress?: () => void;
@@ -70,14 +77,17 @@ const formatMileage = (mileage?: string | number): string => {
 export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
   vehicle: initialVehicle,
   ownerProfile = DEFAULT_OWNER_PROFILE,
+  unreadNotificationsCount = 0,
   onVehicleUpdated,
   onBack,
   onHomePress,
   onRecordsPress,
   onProfilePress,
   onEditVehiclePress,
+  onDocumentsPress,
   onQuotationsPress,
   onAddManualServicePress,
+  onScanServiceQrPress,
   onViewCompleteHistoryPress,
   onTransferRecordsPress,
   onExpenseTrackingPress,
@@ -90,23 +100,31 @@ export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
   const [expenseSummary, setExpenseSummary] = useState<ExpenseSummary | null>(null);
   const [documents, setDocuments] = useState<VehicleDocument[]>([]);
   const [health, setHealth] = useState<HealthScoreAssessment | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [isInitialLoading, setIsInitialLoading] = useState<boolean>(true);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [previewDoc, setPreviewDoc] = useState<DocumentPreviewData | null>(null);
 
   const vehicleId = initialVehicle?.id;
+  const onVehicleUpdatedRef = useRef(onVehicleUpdated);
+  onVehicleUpdatedRef.current = onVehicleUpdated;
+  const hasLoadedOnceRef = useRef<boolean>(false);
+  const inFlightRef = useRef<boolean>(false);
 
   const loadDetails = useCallback(
     async (isRefresh = false) => {
       if (!vehicleId) {
-        setLoading(false);
+        setIsInitialLoading(false);
+        setIsRefreshing(false);
         return;
       }
-      if (isRefresh) {
-        setRefreshing(true);
+      if (inFlightRef.current) return;
+      inFlightRef.current = true;
+
+      if (isRefresh || hasLoadedOnceRef.current) {
+        setIsRefreshing(true);
       } else {
-        setLoading(true);
+        setIsInitialLoading(true);
       }
       setErrorMsg(null);
       try {
@@ -122,7 +140,8 @@ export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
         if (freshVehicle.status === 'fulfilled') {
           const mapped = vehicleToVehicleItem(freshVehicle.value);
           setVehicle(mapped);
-          onVehicleUpdated?.(mapped);
+          hasLoadedOnceRef.current = true;
+          onVehicleUpdatedRef.current?.(mapped);
         } else {
           const err = freshVehicle.reason;
           setErrorMsg(
@@ -145,11 +164,12 @@ export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
           setHealth(healthRes.value);
         }
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        inFlightRef.current = false;
+        setIsInitialLoading(false);
+        setIsRefreshing(false);
       }
     },
-    [vehicleId, onVehicleUpdated]
+    [vehicleId]
   );
 
   useEffect(() => {
@@ -157,6 +177,7 @@ export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
   }, [initialVehicle]);
 
   useEffect(() => {
+    hasLoadedOnceRef.current = false;
     loadDetails(false);
   }, [loadDetails]);
 
@@ -211,15 +232,10 @@ export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
         />
 
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
-            onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
-          </TouchableOpacity>
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
+            onPress={onNotificationsPress}
+          />
 
           <TouchableOpacity
             style={styles.headerIconButton}
@@ -239,46 +255,26 @@ export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
-            refreshing={refreshing}
+            refreshing={isRefreshing}
             onRefresh={() => loadDetails(true)}
             tintColor="#0056A2"
           />
         }
       >
-        {loading ? (
-          <View style={{ paddingVertical: 14, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <ActivityIndicator size="small" color="#0056A2" />
-            <Text style={{ fontSize: 12.5, color: '#64748b' }}>
-              Syncing live vehicle data...
-            </Text>
-          </View>
+        {isInitialLoading || isRefreshing ? (
+          <InlineRefreshBar
+            label={isInitialLoading ? 'Loading vehicle details...' : 'Updating vehicle details...'}
+          />
         ) : null}
 
         {errorMsg ? (
-          <View
-            style={{
-              backgroundColor: '#fef2f2',
-              borderWidth: 1,
-              borderColor: '#fecaca',
-              borderRadius: 10,
-              padding: 12,
-              marginBottom: 12,
-              gap: 8,
-            }}
-          >
-            <Text style={{ fontSize: 13, color: '#b91c1c' }}>{errorMsg}</Text>
-            <TouchableOpacity
-              style={{
-                alignSelf: 'flex-start',
-                backgroundColor: '#dc2626',
-                paddingHorizontal: 12,
-                paddingVertical: 6,
-                borderRadius: 8,
-              }}
-              onPress={() => loadDetails(false)}
-            >
-              <Text style={{ fontSize: 12, fontWeight: '700', color: '#ffffff' }}>Retry</Text>
-            </TouchableOpacity>
+          <View style={{ marginBottom: 12 }}>
+            <InlineNotice
+              tone="error"
+              message={errorMsg}
+              actionLabel="Retry"
+              onAction={() => loadDetails(true)}
+            />
           </View>
         ) : null}
         {/* 2. TOP SECTION */}
@@ -605,6 +601,9 @@ export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
                   activeOpacity={0.75}
                   onPress={() =>
                     setPreviewDoc({
+                      documentId: doc._id,
+                      fileUrl: doc.fileUrl,
+                      mimeType: doc.mimeType,
                       title: doc.title,
                       fileName: doc.originalName || doc.fileName,
                       documentType: doc.documentType,
@@ -634,6 +633,22 @@ export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
               </View>
             ))
           )}
+
+          {onDocumentsPress ? (
+            <>
+              <View style={styles.divider} />
+              <TouchableOpacity
+                style={styles.transferRecordsButton}
+                onPress={() => onDocumentsPress(vehicle)}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="folder-open-outline" size={15} color="#0056A2" />
+                <Text style={styles.transferRecordsButtonText}>
+                  Manage vehicle documents (upload / edit)
+                </Text>
+              </TouchableOpacity>
+            </>
+          ) : null}
         </View>
 
         {/* 8. RECENT SERVICE HISTORY CARD */}
@@ -688,6 +703,7 @@ export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
                     <Text style={styles.serviceMeta}>
                       {formatShortDate(record.serviceDate)} · {garageLabel} ·{' '}
                       {record.mileage.toLocaleString()} km
+                      {record.invoiceNumber ? ` · Invoice #${record.invoiceNumber}` : ''}
                     </Text>
                     <Text style={styles.serviceCost}>{formatLkr(record.totalCost)}</Text>
                   </View>
@@ -701,6 +717,19 @@ export const VehicleDetailScreen: React.FC<VehicleDetailScreenProps> = ({
           )}
 
           <View style={styles.divider} />
+
+          {onScanServiceQrPress ? (
+            <TouchableOpacity
+              style={[styles.transferRecordsButton, { marginBottom: 8 }]}
+              onPress={onScanServiceQrPress}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="qr-code-outline" size={15} color="#0056A2" />
+              <Text style={styles.transferRecordsButtonText}>
+                Scan Service QR
+              </Text>
+            </TouchableOpacity>
+          ) : null}
 
           {onAddManualServicePress ? (
             <TouchableOpacity
@@ -799,8 +828,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
@@ -808,17 +837,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
-  },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
   },
   scrollView: {
     flex: 1,

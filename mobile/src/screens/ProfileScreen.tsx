@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
+  Alert,
   StyleSheet,
   Text,
   View,
@@ -10,30 +11,58 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { DEFAULT_OWNER_PROFILE, OwnerProfileData } from './EditProfileScreen';
+import { NotificationBellButton } from '../components/ui';
 
 export type ProfileScreenProps = {
   profile?: OwnerProfileData;
+  unreadNotificationsCount?: number;
   onHomePress: () => void;
   onVehiclesPress?: () => void;
   onRecordsPress?: () => void;
   onEditProfilePress: () => void;
   onLogoutPress: () => void;
   onSecuritySettingsPress?: () => void;
+  onNotificationSettingsPress?: () => void;
   onNotificationsPress?: () => void;
   onMenuPress?: () => void;
 };
 
 export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   profile = DEFAULT_OWNER_PROFILE,
+  unreadNotificationsCount = 0,
   onHomePress,
   onVehiclesPress,
   onRecordsPress,
   onEditProfilePress,
   onLogoutPress,
   onSecuritySettingsPress,
+  onNotificationSettingsPress,
   onNotificationsPress,
   onMenuPress,
 }) => {
+  const [showSecurityPanel, setShowSecurityPanel] = useState<boolean>(false);
+
+  const handleSecurityButtonPress = () => {
+    if (onSecuritySettingsPress) {
+      onSecuritySettingsPress();
+      return;
+    }
+    setShowSecurityPanel((prev) => !prev);
+  };
+
+  const handlePasswordRecoveryPrompt = () => {
+    Alert.alert(
+      'Reset password via verification code',
+      'Direct in-session password change is not yet supported by the backend. To change your password, sign out and use "Forgot password?" on the sign-in screen to complete 6-digit email verification.',
+      [
+        { text: 'Stay signed in', style: 'cancel' },
+        {
+          text: 'Sign out to reset',
+          onPress: () => onLogoutPress(),
+        },
+      ]
+    );
+  };
   return (
     <SafeAreaView style={styles.safeArea}>
       {/* 1. WHITE HEADER */}
@@ -47,15 +76,10 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
         />
 
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
-            onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
-          </TouchableOpacity>
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
+            onPress={onNotificationsPress}
+          />
 
           <TouchableOpacity
             style={styles.headerIconButton}
@@ -202,41 +226,91 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
             Manage your authenticated session and account security details.
           </Text>
 
-          <TouchableOpacity
-            style={styles.securityButton}
-            onPress={() => onSecuritySettingsPress?.()}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="shield-checkmark-outline" size={15} color="#0056A2" />
-            <Text style={styles.securityButtonText}>Security settings</Text>
-          </TouchableOpacity>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            <TouchableOpacity
+              style={styles.securityButton}
+              onPress={handleSecurityButtonPress}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="shield-checkmark-outline" size={15} color="#0056A2" />
+              <Text style={styles.securityButtonText}>
+                {showSecurityPanel ? 'Hide security details' : 'Security settings'}
+              </Text>
+            </TouchableOpacity>
+
+            {onNotificationSettingsPress ? (
+              <TouchableOpacity
+                style={styles.securityButton}
+                onPress={onNotificationSettingsPress}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="notifications-outline" size={15} color="#0056A2" />
+                <Text style={styles.securityButtonText}>
+                  Notification &amp; email settings
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+
+          {showSecurityPanel ? (
+            <View
+              style={{
+                marginTop: 10,
+                padding: 12,
+                borderRadius: 12,
+                backgroundColor: '#f8fafc',
+                borderWidth: 1,
+                borderColor: '#e2e8f0',
+                gap: 8,
+              }}
+            >
+              <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#0f172a' }}>
+                Password &amp; Session Security
+              </Text>
+              <Text style={{ fontSize: 12, color: '#475569', lineHeight: 17.5 }}>
+                Password updates use verified 6-digit email recovery (OTP).
+                Two-factor authentication, biometric login, and remote device
+                revocation are not yet supported by the backend.
+              </Text>
+              <TouchableOpacity
+                style={[styles.securityButton, { alignSelf: 'flex-start' }]}
+                onPress={handlePasswordRecoveryPrompt}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="key-outline" size={14} color="#0056A2" />
+                <Text style={styles.securityButtonText}>
+                  Reset password via email code
+                </Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
 
           <View style={styles.divider} />
 
           <View style={styles.detailRow}>
             <Text style={styles.detailLabel}>Password</Text>
-            <Text style={styles.detailValue}>Managed by account auth</Text>
+            <Text style={styles.detailValue}>Email OTP reset supported</Text>
           </View>
 
           <View style={styles.divider} />
 
           <View style={styles.detailRow}>
             <Text style={styles.detailLabel}>Two-factor authentication</Text>
-            <Text style={styles.detailValue}>Not configured</Text>
+            <Text style={styles.detailValue}>Not supported by server</Text>
           </View>
 
           <View style={styles.divider} />
 
           <View style={styles.detailRow}>
-            <Text style={styles.detailLabel}>Last sign in</Text>
-            <Text style={styles.detailValue}>Current session</Text>
+            <Text style={styles.detailLabel}>Session storage</Text>
+            <Text style={styles.detailValue}>SecureStore / Memory-only</Text>
           </View>
 
           <View style={styles.divider} />
 
           <View style={[styles.detailRow, styles.infoRowLast]}>
-            <Text style={styles.detailLabel}>Trusted devices</Text>
-            <Text style={styles.detailValue}>Not provided</Text>
+            <Text style={styles.detailLabel}>Trusted device management</Text>
+            <Text style={styles.detailValue}>Not supported by server</Text>
           </View>
         </View>
 
@@ -314,8 +388,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
@@ -323,17 +397,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
-  },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
   },
   scrollView: {
     flex: 1,

@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { DateField } from '../components/ui';
+import { DateField, NotificationBellButton } from '../components/ui';
 import { expensesService } from '../services/expenses.service';
 import { vehiclesService } from '../services/vehicles.service';
 import { ApiError } from '../types/api.types';
@@ -35,10 +35,13 @@ const EXPENSE_CATEGORIES = [
 const PAYMENT_METHODS = ['Card', 'Cash', 'Bank Transfer', 'Online'];
 
 export interface AddExpenseScreenProps {
+  mode?: 'create' | 'edit';
+  initialExpense?: Expense | null;
   selectedVehicle?: VehicleItem | null;
   vehicles?: VehicleItem[];
+  unreadNotificationsCount?: number;
   onBack: () => void;
-  onSuccess: (created: Expense) => void;
+  onSuccess: (saved: Expense) => void;
   onHomePress: () => void;
   onVehiclesPress: () => void;
   onRecordsPress: () => void;
@@ -46,6 +49,22 @@ export interface AddExpenseScreenProps {
   onNotificationsPress?: () => void;
   onMenuPress?: () => void;
 }
+
+const toIsoDateInput = (raw?: string | null): string => {
+  if (!raw) return getTodayIsoDate();
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return getTodayIsoDate();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+const extractExpenseVehicleId = (expense?: Expense | null): string => {
+  if (!expense?.vehicleId) return '';
+  if (typeof expense.vehicleId === 'string') return expense.vehicleId;
+  return expense.vehicleId._id || '';
+};
 
 const getTodayIsoDate = (): string => {
   const now = new Date();
@@ -56,8 +75,11 @@ const getTodayIsoDate = (): string => {
 };
 
 export const AddExpenseScreen: React.FC<AddExpenseScreenProps> = ({
+  mode = 'create',
+  initialExpense,
   selectedVehicle,
   vehicles: propVehicles = [],
+  unreadNotificationsCount = 0,
   onBack,
   onSuccess,
   onHomePress,
@@ -67,6 +89,11 @@ export const AddExpenseScreen: React.FC<AddExpenseScreenProps> = ({
   onNotificationsPress,
   onMenuPress,
 }) => {
+  const isEditMode = mode === 'edit' && Boolean(initialExpense?._id);
+  const isServiceLinked = Boolean(
+    isEditMode && initialExpense?.source === 'service_record'
+  );
+
   const [vehicleOptions, setVehicleOptions] = useState<
     Array<{ id: string; label: string }>
   >(() =>
@@ -81,16 +108,38 @@ export const AddExpenseScreen: React.FC<AddExpenseScreenProps> = ({
   const [vehicleLoadError, setVehicleLoadError] = useState<string | null>(null);
 
   const [vehicleId, setVehicleId] = useState<string>(
-    selectedVehicle?.id || propVehicles[0]?.id || ''
+    extractExpenseVehicleId(initialExpense) ||
+      selectedVehicle?.id ||
+      propVehicles[0]?.id ||
+      ''
   );
-  const [category, setCategory] = useState<string>(EXPENSE_CATEGORIES[0]);
-  const [title, setTitle] = useState<string>('');
-  const [amount, setAmount] = useState<string>('');
-  const [expenseDate, setExpenseDate] = useState<string>(getTodayIsoDate());
-  const [vendor, setVendor] = useState<string>('');
-  const [paymentMethod, setPaymentMethod] = useState<string>(PAYMENT_METHODS[0]);
-  const [description, setDescription] = useState<string>('');
-  const [notes, setNotes] = useState<string>('');
+  const [category, setCategory] = useState<string>(
+    initialExpense?.category && EXPENSE_CATEGORIES.includes(initialExpense.category)
+      ? initialExpense.category
+      : initialExpense?.category || EXPENSE_CATEGORIES[0]
+  );
+  const [title, setTitle] = useState<string>(initialExpense?.title || '');
+  const [amount, setAmount] = useState<string>(
+    initialExpense && typeof initialExpense.amount === 'number'
+      ? String(initialExpense.amount)
+      : ''
+  );
+  const [expenseDate, setExpenseDate] = useState<string>(
+    initialExpense?.expenseDate
+      ? toIsoDateInput(initialExpense.expenseDate)
+      : getTodayIsoDate()
+  );
+  const [vendor, setVendor] = useState<string>(initialExpense?.vendor || '');
+  const [paymentMethod, setPaymentMethod] = useState<string>(
+    initialExpense?.paymentMethod &&
+      PAYMENT_METHODS.includes(initialExpense.paymentMethod)
+      ? initialExpense.paymentMethod
+      : PAYMENT_METHODS[0]
+  );
+  const [description, setDescription] = useState<string>(
+    initialExpense?.description || ''
+  );
+  const [notes, setNotes] = useState<string>(initialExpense?.notes || '');
 
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -127,6 +176,12 @@ export const AddExpenseScreen: React.FC<AddExpenseScreenProps> = ({
 
   const handleSubmit = async () => {
     if (submitting) return;
+    if (isServiceLinked) {
+      setErrorMsg(
+        'Service-linked expenses are managed by their verified service record and cannot be edited here.'
+      );
+      return;
+    }
     setErrorMsg(null);
 
     if (!vehicleId) {
@@ -147,25 +202,45 @@ export const AddExpenseScreen: React.FC<AddExpenseScreenProps> = ({
       setErrorMsg('Please enter a valid expense date (YYYY-MM-DD).');
       return;
     }
+    const endOfToday = new Date();
+    endOfToday.setHours(23, 59, 59, 999);
+    if (parsedDate > endOfToday) {
+      setErrorMsg('Expense date cannot be in the future.');
+      return;
+    }
 
     setSubmitting(true);
     try {
-      const created = await expensesService.createExpense({
-        vehicleId,
-        category,
-        title: title.trim(),
-        amount: parsedAmount,
-        expenseDate: expenseDate.trim(),
-        vendor: vendor.trim() || undefined,
-        paymentMethod,
-        description: description.trim() || undefined,
-        notes: notes.trim() || undefined,
-      });
-      onSuccess(created);
+      const saved =
+        isEditMode && initialExpense?._id
+          ? await expensesService.updateExpense(initialExpense._id, {
+              category,
+              title: title.trim(),
+              amount: parsedAmount,
+              expenseDate: expenseDate.trim(),
+              vendor: vendor.trim(),
+              paymentMethod,
+              description: description.trim(),
+              notes: notes.trim(),
+            })
+          : await expensesService.createExpense({
+              vehicleId,
+              category,
+              title: title.trim(),
+              amount: parsedAmount,
+              expenseDate: expenseDate.trim(),
+              vendor: vendor.trim() || undefined,
+              paymentMethod,
+              description: description.trim() || undefined,
+              notes: notes.trim() || undefined,
+            });
+      onSuccess(saved);
     } catch (err) {
       setErrorMsg(
         err instanceof ApiError
           ? err.message
+          : isEditMode
+          ? 'Failed to update expense. Please try again.'
           : 'Failed to save expense. Please try again.'
       );
     } finally {
@@ -184,14 +259,10 @@ export const AddExpenseScreen: React.FC<AddExpenseScreenProps> = ({
           accessibilityLabel="AutoCare 360 Logo"
         />
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
             onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-          </TouchableOpacity>
+          />
           <TouchableOpacity
             style={styles.headerIconButton}
             onPress={() => onMenuPress?.()}
@@ -205,7 +276,7 @@ export const AddExpenseScreen: React.FC<AddExpenseScreenProps> = ({
 
       <KeyboardAvoidingView
         style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <ScrollView
           style={styles.scrollView}
@@ -219,9 +290,13 @@ export const AddExpenseScreen: React.FC<AddExpenseScreenProps> = ({
               <Text style={styles.backButtonText}>Back to Expenses</Text>
             </TouchableOpacity>
             <Text style={styles.eyebrow}>OWNER FINANCES</Text>
-            <Text style={styles.title}>Add Vehicle Expense</Text>
+            <Text style={styles.title}>
+              {isEditMode ? 'Edit Vehicle Expense' : 'Add Vehicle Expense'}
+            </Text>
             <Text style={styles.subtitle}>
-              Log maintenance, fuel, insurance, or repair expenses against your registered vehicle.
+              {isEditMode
+                ? 'Update details for this manual vehicle expense entry.'
+                : 'Log maintenance, fuel, insurance, or repair expenses against your registered vehicle.'}
             </Text>
           </View>
 
@@ -254,7 +329,10 @@ export const AddExpenseScreen: React.FC<AddExpenseScreenProps> = ({
                     <Pressable
                       key={opt.id}
                       style={[styles.chip, active ? styles.chipActive : null]}
-                      onPress={() => setVehicleId(opt.id)}
+                      onPress={() => {
+                        if (!isEditMode) setVehicleId(opt.id);
+                      }}
+                      disabled={isEditMode}
                     >
                       <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>
                         {opt.label}
@@ -429,8 +507,8 @@ const styles = StyleSheet.create({
   headerLogo: { height: 36, width: 152 },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,

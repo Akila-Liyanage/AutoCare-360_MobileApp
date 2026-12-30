@@ -1,6 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   RefreshControl,
   StyleSheet,
   Text,
@@ -22,13 +21,21 @@ import {
   formatVehicleRefLabel,
   ServiceRecord,
 } from '../types/domain.types';
+import {
+  InlineNotice,
+  InlineRefreshBar,
+  NotificationBellButton,
+  SkeletonCardList,
+} from '../components/ui';
 
 type HistoryFilterTab = 'all' | 'verified' | 'self';
 
 export type MaintenanceHistoryScreenProps = {
   vehicleId?: string;
+  unreadNotificationsCount?: number;
   onBack: () => void;
   onAddManualServicePress?: () => void;
+  onScanServiceQrPress?: () => void;
   onHomePress: () => void;
   onVehiclesPress: () => void;
   onRecordsPress: () => void;
@@ -40,8 +47,10 @@ export type MaintenanceHistoryScreenProps = {
 
 export const MaintenanceHistoryScreen: React.FC<MaintenanceHistoryScreenProps> = ({
   vehicleId,
+  unreadNotificationsCount = 0,
   onBack,
   onAddManualServicePress,
+  onScanServiceQrPress,
   onHomePress,
   onVehiclesPress,
   onRecordsPress,
@@ -51,23 +60,30 @@ export const MaintenanceHistoryScreen: React.FC<MaintenanceHistoryScreenProps> =
   backLabel = 'Back to Records',
 }) => {
   const [records, setRecords] = useState<ServiceRecord[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState<boolean>(false);
+  const [isInitialLoading, setIsInitialLoading] = useState<boolean>(true);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [activeTab, setActiveTab] = useState<HistoryFilterTab>('all');
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
+  const hasLoadedOnceRef = useRef<boolean>(false);
+  const inFlightRef = useRef<boolean>(false);
 
   const loadServices = useCallback(
     async (isRefresh = false) => {
-      if (isRefresh) setRefreshing(true);
-      else setLoading(true);
+      if (inFlightRef.current) return;
+      inFlightRef.current = true;
+      if (isRefresh || hasLoadedOnceRef.current) setIsRefreshing(true);
+      else setIsInitialLoading(true);
       setErrorMsg(null);
       try {
         const list = vehicleId
           ? await servicesService.getVehicleServices(vehicleId)
           : await servicesService.getServices();
         setRecords(list);
+        hasLoadedOnceRef.current = true;
+        setHasLoadedOnce(true);
         if (list.length > 0) {
           setSelectedRecordId((prev) =>
             prev && list.some((r) => r._id === prev) ? prev : list[0]._id
@@ -82,14 +98,17 @@ export const MaintenanceHistoryScreen: React.FC<MaintenanceHistoryScreenProps> =
             : 'Unable to load maintenance history right now.'
         );
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        inFlightRef.current = false;
+        setIsInitialLoading(false);
+        setIsRefreshing(false);
       }
     },
     [vehicleId]
   );
 
   useEffect(() => {
+    hasLoadedOnceRef.current = false;
+    setHasLoadedOnce(false);
     loadServices(false);
   }, [loadServices]);
 
@@ -156,15 +175,10 @@ export const MaintenanceHistoryScreen: React.FC<MaintenanceHistoryScreenProps> =
         />
 
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
-            onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
-          </TouchableOpacity>
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
+            onPress={onNotificationsPress}
+          />
 
           <TouchableOpacity
             style={styles.headerIconButton}
@@ -185,7 +199,7 @@ export const MaintenanceHistoryScreen: React.FC<MaintenanceHistoryScreenProps> =
         keyboardShouldPersistTaps="handled"
         refreshControl={
           <RefreshControl
-            refreshing={refreshing}
+            refreshing={isRefreshing}
             onRefresh={() => loadServices(true)}
             tintColor="#0056A2"
           />
@@ -212,27 +226,52 @@ export const MaintenanceHistoryScreen: React.FC<MaintenanceHistoryScreenProps> =
             Maintenance &amp; Service Records History
           </Text>
 
-          {onAddManualServicePress ? (
-            <TouchableOpacity
-              style={{
-                marginTop: 10,
-                alignSelf: 'flex-start',
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 6,
-                backgroundColor: '#0056A2',
-                paddingHorizontal: 12,
-                paddingVertical: 8,
-                borderRadius: 10,
-              }}
-              onPress={onAddManualServicePress}
-              activeOpacity={0.85}
-            >
-              <Ionicons name="add-circle-outline" size={15} color="#ffffff" />
-              <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#ffffff' }}>
-                Add Manual Service
-              </Text>
-            </TouchableOpacity>
+          {onAddManualServicePress || onScanServiceQrPress ? (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+              {onScanServiceQrPress ? (
+                <TouchableOpacity
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    backgroundColor: '#ebf5ff',
+                    borderWidth: 1,
+                    borderColor: '#bfdbfe',
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    borderRadius: 10,
+                  }}
+                  onPress={onScanServiceQrPress}
+                  activeOpacity={0.85}
+                >
+                  <Ionicons name="qr-code-outline" size={15} color="#0056A2" />
+                  <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#0056A2' }}>
+                    Scan Service QR
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+
+              {onAddManualServicePress ? (
+                <TouchableOpacity
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    backgroundColor: '#0056A2',
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    borderRadius: 10,
+                  }}
+                  onPress={onAddManualServicePress}
+                  activeOpacity={0.85}
+                >
+                  <Ionicons name="add-circle-outline" size={15} color="#ffffff" />
+                  <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#ffffff' }}>
+                    Add Manual Service
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
           ) : null}
         </View>
 
@@ -296,13 +335,25 @@ export const MaintenanceHistoryScreen: React.FC<MaintenanceHistoryScreenProps> =
           })}
         </ScrollView>
 
-        {/* 5. LOADING / ERROR / SERVICE RECORD LIST + EXPANDED DETAIL */}
-        {loading ? (
-          <View style={styles.emptyCard}>
-            <ActivityIndicator size="large" color="#0056A2" />
-            <Text style={styles.emptySubtitle}>Loading service history...</Text>
+        {isRefreshing && hasLoadedOnce ? (
+          <InlineRefreshBar label="Updating history..." />
+        ) : null}
+
+        {errorMsg && hasLoadedOnce ? (
+          <View style={{ marginBottom: 12 }}>
+            <InlineNotice
+              tone="error"
+              message={errorMsg}
+              actionLabel="Retry"
+              onAction={() => loadServices(true)}
+            />
           </View>
-        ) : errorMsg ? (
+        ) : null}
+
+        {/* 5. LOADING / ERROR / SERVICE RECORD LIST + EXPANDED DETAIL */}
+        {isInitialLoading && !hasLoadedOnce ? (
+          <SkeletonCardList count={2} />
+        ) : errorMsg && !hasLoadedOnce ? (
           <View style={styles.emptyCard}>
             <View style={styles.emptyIconCircle}>
               <Ionicons name="alert-circle-outline" size={26} color="#dc2626" />
@@ -526,10 +577,15 @@ export const MaintenanceHistoryScreen: React.FC<MaintenanceHistoryScreenProps> =
                       </View>
                     </View>
 
+                    {activeRecord.invoiceNumber ? (
+                      <Text style={styles.billingInvoice}>
+                        Invoice #: {activeRecord.invoiceNumber}
+                      </Text>
+                    ) : null}
                     <Text style={styles.billingInvoice}>
-                      {activeRecord.invoiceNumber
-                        ? `Invoice #${activeRecord.invoiceNumber}`
-                        : `Labour: ${formatLkr(activeRecord.labourCost)} · Parts: ${formatLkr(activeRecord.partsCost)}`}
+                      Labour: {formatLkr(activeRecord.labourCost)} · Parts:{' '}
+                      {formatLkr(activeRecord.partsCost)} · Total:{' '}
+                      {formatLkr(activeRecord.totalCost)}
                     </Text>
                     {activeRecord.notes ? (
                       <Text style={styles.billingPayment}>{activeRecord.notes}</Text>
@@ -610,8 +666,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
@@ -619,17 +675,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
-  },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
   },
   scrollView: {
     flex: 1,

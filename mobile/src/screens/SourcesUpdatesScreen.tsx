@@ -19,6 +19,7 @@ import {
   formatShortDate,
   HealthScoreAssessment,
 } from '../types/domain.types';
+import { exportHealthSummaryTextFile } from '../utils/csvExport';
 
 export interface SourcesUpdatesScreenProps {
   selectedVehicle?: VehicleItem | null;
@@ -46,8 +47,27 @@ export const SourcesUpdatesScreen: React.FC<SourcesUpdatesScreenProps> = ({
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [exportingSummary, setExportingSummary] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const handleExportHealthSummary = async () => {
+    if (!health || exportingSummary) return;
+    setExportingSummary(true);
+    setNotice(null);
+    try {
+      const result = await exportHealthSummaryTextFile({
+        vehicleLabel: selectedVehicle?.name || health.model || 'Vehicle',
+        registration:
+          selectedVehicle?.registration || health.registrationNumber || 'vehicle',
+        health,
+        auditEntriesCount: auditLogs.length,
+      });
+      setNotice(result.message);
+    } finally {
+      setExportingSummary(false);
+    }
+  };
 
   const loadSources = useCallback(
     async (isRefresh = false) => {
@@ -258,13 +278,14 @@ export const SourcesUpdatesScreen: React.FC<SourcesUpdatesScreenProps> = ({
 
             <TouchableOpacity
               style={styles.secondaryBtn}
-              onPress={() =>
-                setNotice(
-                  'PDF health report export requires native file/PDF integration (Phase F).'
-                )
-              }
+              onPress={handleExportHealthSummary}
+              disabled={exportingSummary}
             >
-              <Text style={styles.secondaryBtnText}>Download report</Text>
+              <Text style={styles.secondaryBtnText}>
+                {exportingSummary
+                  ? 'Exporting summary...'
+                  : 'Export health summary (.txt)'}
+              </Text>
             </TouchableOpacity>
           </>
         )}
@@ -307,8 +328,8 @@ const styles = StyleSheet.create({
   headerLogo: { height: 36, width: 152 },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,

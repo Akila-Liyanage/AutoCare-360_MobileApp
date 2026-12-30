@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   RefreshControl,
   StyleSheet,
   Text,
@@ -26,11 +27,17 @@ import {
   formatShortDate,
   formatVehicleRefLabel,
 } from '../types/domain.types';
+import { NotificationBellButton } from '../components/ui';
+import { exportExpensesCsvFile } from '../utils/csvExport';
+
+type DateRangeFilter = 'all' | '30d' | '90d' | 'year';
 
 export type ItemizedExpenseLedgerScreenProps = {
   vehicleId?: string;
+  unreadNotificationsCount?: number;
   onBack: () => void;
   onAddExpensePress?: () => void;
+  onEditExpensePress?: (expense: Expense) => void;
   onHomePress: () => void;
   onVehiclesPress: () => void;
   onRecordsPress: () => void;
@@ -45,8 +52,10 @@ export const ItemizedExpenseLedgerScreen: React.FC<
   ItemizedExpenseLedgerScreenProps
 > = ({
   vehicleId,
+  unreadNotificationsCount = 0,
   onBack,
   onAddExpensePress,
+  onEditExpensePress,
   onHomePress,
   onVehiclesPress,
   onRecordsPress,
@@ -61,8 +70,11 @@ export const ItemizedExpenseLedgerScreen: React.FC<
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [exportingCsv, setExportingCsv] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedFilter, setSelectedFilter] = useState<string>('All');
+  const [selectedDateRange, setSelectedDateRange] =
+    useState<DateRangeFilter>('all');
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [previewDocument, setPreviewDocument] =
     useState<DocumentPreviewData | null>(null);
@@ -116,6 +128,30 @@ export const ItemizedExpenseLedgerScreen: React.FC<
     });
   };
 
+  const confirmDeleteExpense = (expense: Expense) => {
+    if (deletingId) return;
+    if (expense.source === 'service_record') {
+      setExportNotice(
+        'Service-linked expenses are managed by their verified service record and cannot be deleted directly.'
+      );
+      return;
+    }
+    Alert.alert(
+      'Delete expense',
+      `Remove "${expense.title}" (${formatLkr(expense.amount)}) from your ledger? This cannot be undone.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            void handleDeleteExpense(expense._id);
+          },
+        },
+      ]
+    );
+  };
+
   const handleDeleteExpense = async (expenseId: string) => {
     if (deletingId) return;
     setDeletingId(expenseId);
@@ -134,53 +170,91 @@ export const ItemizedExpenseLedgerScreen: React.FC<
     }
   };
 
-  const handleExportCsv = () => {
-    setExportNotice(
-      'CSV file export is deferred to native file-sharing support and is not available yet.'
-    );
-    onExportCsvPress?.();
+  const handleExportCsv = async () => {
+    if (exportingCsv) return;
+    setExportingCsv(true);
+    setExportNotice(null);
+    try {
+      const scopeLabel =
+        selectedFilter !== 'All'
+          ? selectedFilter
+          : selectedDateRange !== 'all'
+          ? selectedDateRange
+          : vehicleId
+          ? 'vehicle'
+          : 'all';
+      const result = await exportExpensesCsvFile(filteredExpenses, {
+        scopeLabel,
+      });
+      setExportNotice(result.message);
+      onExportCsvPress?.();
+    } finally {
+      setExportingCsv(false);
+    }
   };
 
   const handleDownloadStatement = () => {
     setExportNotice(
-      'PDF statement download is deferred to native file viewer/export integration.'
+      'Formatted PDF statement export is not supported by the backend yet. Use Export CSV to download itemized expense records.'
     );
     onDownloadStatementPress?.();
   };
 
   const filteredExpenses = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
+    const nowMs = Date.now();
+    const currentYear = new Date().getFullYear();
 
     return expenses.filter((item) => {
       const matchesFilter =
         selectedFilter === 'All' || item.category === selectedFilter;
       if (!matchesFilter) return false;
+
+      if (selectedDateRange !== 'all') {
+        const expDate = new Date(item.expenseDate);
+        const expMs = expDate.getTime();
+        if (Number.isNaN(expMs)) return false;
+        if (selectedDateRange === '30d' && nowMs - expMs > 30 * 86400_000) {
+          return false;
+        }
+        if (selectedDateRange === '90d' && nowMs - expMs > 90 * 86400_000) {
+          return false;
+        }
+        if (
+          selectedDateRange === 'year' &&
+          expDate.getFullYear() !== currentYear
+        ) {
+          return false;
+        }
+      }
+
       if (!query) return true;
 
       return (
         item.title.toLowerCase().includes(query) ||
         item.category.toLowerCase().includes(query) ||
         (item.vendor || '').toLowerCase().includes(query) ||
-        (item.description || '').toLowerCase().includes(query)
+        (item.description || '').toLowerCase().includes(query) ||
+        formatVehicleRefLabel(item.vehicleId).toLowerCase().includes(query)
       );
     });
-  }, [expenses, searchQuery, selectedFilter]);
+  }, [expenses, searchQuery, selectedFilter, selectedDateRange]);
 
   const totalSpend = useMemo(
-    () => expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
-    [expenses]
+    () => filteredExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
+    [filteredExpenses]
   );
 
   const categoryTotals = useMemo(() => {
     const map: Record<string, number> = {};
-    for (const exp of expenses) {
+    for (const exp of filteredExpenses) {
       map[exp.category] = (map[exp.category] || 0) + (Number(exp.amount) || 0);
     }
     return Object.entries(map).map(([category, amount]) => ({
       category,
       amount: formatLkr(amount),
     }));
-  }, [expenses]);
+  }, [filteredExpenses]);
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -195,15 +269,10 @@ export const ItemizedExpenseLedgerScreen: React.FC<
         />
 
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
             onPress={() => onNotificationsPress?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
-          </TouchableOpacity>
+          />
 
           <TouchableOpacity
             style={styles.headerIconButton}
@@ -278,10 +347,17 @@ export const ItemizedExpenseLedgerScreen: React.FC<
             <TouchableOpacity
               style={styles.placeholderActionBtn}
               onPress={handleExportCsv}
+              disabled={exportingCsv}
               activeOpacity={0.8}
             >
-              <Ionicons name="download-outline" size={14} color="#475569" />
-              <Text style={styles.placeholderActionText}>Export CSV</Text>
+              {exportingCsv ? (
+                <ActivityIndicator size="small" color="#0056A2" />
+              ) : (
+                <Ionicons name="download-outline" size={14} color="#0056A2" />
+              )}
+              <Text style={styles.placeholderActionTextBlue}>
+                {exportingCsv ? 'Exporting CSV...' : 'Export CSV'}
+              </Text>
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -289,9 +365,9 @@ export const ItemizedExpenseLedgerScreen: React.FC<
               onPress={handleDownloadStatement}
               activeOpacity={0.8}
             >
-              <Ionicons name="document-text-outline" size={14} color="#0056A2" />
-              <Text style={styles.placeholderActionTextBlue}>
-                Download statement
+              <Ionicons name="document-text-outline" size={14} color="#475569" />
+              <Text style={styles.placeholderActionText}>
+                PDF statement
               </Text>
             </TouchableOpacity>
           </View>
@@ -355,6 +431,41 @@ export const ItemizedExpenseLedgerScreen: React.FC<
                   ]}
                 >
                   {option}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+
+        {/* 5B. DATE RANGE CHIPS */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.filtersRow}
+          style={styles.filtersScroll}
+        >
+          {(
+            [
+              { id: 'all', label: 'All dates' },
+              { id: '30d', label: 'Last 30 days' },
+              { id: '90d', label: 'Last 90 days' },
+              { id: 'year', label: 'This year' },
+            ] as const
+          ).map((rng) => {
+            const isActive = selectedDateRange === rng.id;
+            return (
+              <Pressable
+                key={rng.id}
+                style={[styles.filterChip, isActive ? styles.filterChipActive : null]}
+                onPress={() => setSelectedDateRange(rng.id)}
+              >
+                <Text
+                  style={[
+                    styles.filterChipText,
+                    isActive ? styles.filterChipTextActive : null,
+                  ]}
+                >
+                  {rng.label}
                 </Text>
               </Pressable>
             );
@@ -470,17 +581,30 @@ export const ItemizedExpenseLedgerScreen: React.FC<
                         <Text style={styles.invoicePlaceholderText}>Details</Text>
                       </TouchableOpacity>
                       {expense.source === 'manual' ? (
-                        <TouchableOpacity
-                          style={[
-                            styles.invoicePlaceholderBtn,
-                            { borderColor: '#fecaca', backgroundColor: '#fef2f2' },
-                          ]}
-                          onPress={() => handleDeleteExpense(expense._id)}
-                          disabled={deletingId === expense._id}
-                          activeOpacity={0.7}
-                        >
-                          <Ionicons name="trash-outline" size={12} color="#dc2626" />
-                        </TouchableOpacity>
+                        <>
+                          {onEditExpensePress ? (
+                            <TouchableOpacity
+                              style={styles.invoicePlaceholderBtn}
+                              onPress={() => onEditExpensePress(expense)}
+                              activeOpacity={0.7}
+                              accessibilityLabel={`Edit ${expense.title}`}
+                            >
+                              <Ionicons name="create-outline" size={12} color="#0056A2" />
+                            </TouchableOpacity>
+                          ) : null}
+                          <TouchableOpacity
+                            style={[
+                              styles.invoicePlaceholderBtn,
+                              { borderColor: '#fecaca', backgroundColor: '#fef2f2' },
+                            ]}
+                            onPress={() => confirmDeleteExpense(expense)}
+                            disabled={deletingId === expense._id}
+                            activeOpacity={0.7}
+                            accessibilityLabel={`Delete ${expense.title}`}
+                          >
+                            <Ionicons name="trash-outline" size={12} color="#dc2626" />
+                          </TouchableOpacity>
+                        </>
                       ) : null}
                     </View>
                   </View>
@@ -585,8 +709,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
@@ -594,17 +718,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
-  },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
   },
   scrollView: {
     flex: 1,

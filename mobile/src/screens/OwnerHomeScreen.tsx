@@ -8,6 +8,7 @@ import {
   TouchableOpacity,
   ScrollView,
   Image,
+  useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -15,10 +16,23 @@ import { Ionicons } from '@expo/vector-icons';
 import { vehiclesService } from '../services/vehicles.service';
 import { ApiError } from '../types/api.types';
 import { PublicVehicleSearchResult } from '../types/domain.types';
+import { VehicleItem } from './VehiclesScreen';
+import {
+  getResponsiveColumns,
+  getResponsivePadding,
+  NotificationBellButton,
+} from '../components/ui';
 
 type OwnerTab = 'home' | 'vehicles' | 'records' | 'profile';
 
 interface OwnerHomeScreenProps {
+  vehicles?: VehicleItem[];
+  unreadNotificationsCount?: number;
+  onSelectVehiclePress?: (vehicle: VehicleItem) => void;
+  onScanServiceQrPress?: () => void;
+  onDocumentsPress?: () => void;
+  onHealthPress?: () => void;
+  onExpensesPress?: () => void;
   onVehiclesPress?: () => void;
   onRecordsPress?: () => void;
   onProfilePress?: () => void;
@@ -135,6 +149,13 @@ const FEATURE_CHIPS: Array<{
 ];
 
 export const OwnerHomeScreen: React.FC<OwnerHomeScreenProps> = ({
+  vehicles = [],
+  unreadNotificationsCount = 0,
+  onSelectVehiclePress,
+  onScanServiceQrPress,
+  onDocumentsPress,
+  onHealthPress,
+  onExpensesPress,
   onVehiclesPress,
   onRecordsPress,
   onProfilePress,
@@ -144,6 +165,9 @@ export const OwnerHomeScreen: React.FC<OwnerHomeScreenProps> = ({
   onPressNotifications,
   onPressMenu,
 }) => {
+  const { width: windowWidth } = useWindowDimensions();
+  const quickColumns = getResponsiveColumns(windowWidth, 2);
+  const sectionPad = getResponsivePadding(windowWidth);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [searching, setSearching] = useState<boolean>(false);
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -162,7 +186,6 @@ export const OwnerHomeScreen: React.FC<OwnerHomeScreenProps> = ({
     setSearchQuery(trimmed);
     setSearching(true);
     setSearchError(null);
-    setSearchResult(null);
     try {
       const result = await vehiclesService.publicSearchVehicle(trimmed);
       setSearchResult(result);
@@ -200,21 +223,17 @@ export const OwnerHomeScreen: React.FC<OwnerHomeScreenProps> = ({
         />
 
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconButton}
-            onPress={() => onPressNotifications?.()}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={21} color="#0f172a" />
-            <View style={styles.notificationDot} />
-          </TouchableOpacity>
+          <NotificationBellButton
+            unreadCount={unreadNotificationsCount}
+            onPress={onPressNotifications}
+          />
 
           <TouchableOpacity
             style={styles.headerIconButton}
             onPress={() => onPressMenu?.()}
             activeOpacity={0.7}
-            accessibilityLabel="Menu"
+            accessibilityRole="button"
+            accessibilityLabel="Open navigation menu"
           >
             <Ionicons name="menu-outline" size={24} color="#0f172a" />
           </TouchableOpacity>
@@ -228,6 +247,128 @@ export const OwnerHomeScreen: React.FC<OwnerHomeScreenProps> = ({
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
+        {/* 1B. REAL-DATA OWNER SNAPSHOT & QUICK ACTIONS */}
+        <View style={[styles.ownerDashSection, { paddingHorizontal: sectionPad }]}>
+          <View style={styles.ownerDashCard}>
+            <View style={styles.ownerDashHeaderRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.ownerDashEyebrow}>MY GARAGE OVERVIEW</Text>
+                <Text style={styles.ownerDashTitle} accessibilityRole="header">
+                  {vehicles.length === 0
+                    ? 'Register your first vehicle'
+                    : `${vehicles.length} Registered ${
+                        vehicles.length === 1 ? 'Vehicle' : 'Vehicles'
+                      }`}
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={styles.ownerDashLinkBtn}
+                onPress={onVehiclesPress ?? (() => onSelectTab?.('vehicles'))}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityLabel="View all vehicles"
+              >
+                <Text style={styles.ownerDashLinkText}>View all</Text>
+                <Ionicons name="chevron-forward" size={14} color="#0056A2" />
+              </TouchableOpacity>
+            </View>
+
+            {vehicles.length > 0 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.vehicleChipsRow}
+              >
+                {vehicles.slice(0, 5).map((veh) => (
+                  <TouchableOpacity
+                    key={veh.id}
+                    style={styles.vehicleQuickChip}
+                    onPress={() =>
+                      onSelectVehiclePress
+                        ? onSelectVehiclePress(veh)
+                        : onVehiclesPress?.()
+                    }
+                    activeOpacity={0.8}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Open ${veh.name}, registration ${veh.registration}`}
+                  >
+                    <Ionicons name="car-sport-outline" size={15} color="#0056A2" />
+                    <View style={{ flexShrink: 1 }}>
+                      <Text style={styles.vehicleQuickName} numberOfLines={1}>
+                        {veh.name}
+                      </Text>
+                      <Text style={styles.vehicleQuickPlate} numberOfLines={1}>
+                        {veh.registration}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            ) : null}
+
+            <View style={styles.quickActionGrid}>
+              {[
+                {
+                  id: 'scan-qr',
+                  label: 'Scan Service QR',
+                  icon: 'qr-code-outline' as const,
+                  color: '#0056A2',
+                  bg: '#eff6ff',
+                  onPress: onScanServiceQrPress ?? onRecordsPress,
+                },
+                {
+                  id: 'health',
+                  label: 'AI Health',
+                  icon: 'pulse-outline' as const,
+                  color: '#15803d',
+                  bg: '#f0fdf4',
+                  onPress: onHealthPress ?? onVehiclesPress,
+                },
+                {
+                  id: 'documents',
+                  label: 'Documents',
+                  icon: 'folder-open-outline' as const,
+                  color: '#0284c7',
+                  bg: '#e0f2fe',
+                  onPress: onDocumentsPress ?? onRecordsPress,
+                },
+                {
+                  id: 'expenses',
+                  label: 'Expenses',
+                  icon: 'wallet-outline' as const,
+                  color: '#b45309',
+                  bg: '#fffbeb',
+                  onPress: onExpensesPress ?? onRecordsPress,
+                },
+              ].map((action) => (
+                <TouchableOpacity
+                  key={action.id}
+                  style={[
+                    styles.quickActionTile,
+                    quickColumns === 1 ? styles.quickActionTileFull : null,
+                  ]}
+                  onPress={() => action.onPress?.()}
+                  activeOpacity={0.8}
+                  accessibilityRole="button"
+                  accessibilityLabel={action.label}
+                >
+                  <View
+                    style={[
+                      styles.quickActionIconBox,
+                      { backgroundColor: action.bg },
+                    ]}
+                  >
+                    <Ionicons name={action.icon} size={17} color={action.color} />
+                  </View>
+                  <Text style={styles.quickActionLabel} numberOfLines={1}>
+                    {action.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </View>
+        </View>
+
         {/* 2. HERO SECTION */}
         <LinearGradient
           colors={['#f8fcff', '#eef7ff', '#f0fdf7']}
@@ -342,6 +483,17 @@ export const OwnerHomeScreen: React.FC<OwnerHomeScreenProps> = ({
               <Text style={{ flex: 1, fontSize: 12.5, color: '#b91c1c' }}>
                 {searchError}
               </Text>
+              {searchQuery.trim() ? (
+                <TouchableOpacity
+                  onPress={handleInspect}
+                  disabled={searching}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#0056A2' }}>
+                    Retry
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
           ) : null}
 
@@ -595,11 +747,14 @@ export const OwnerHomeScreen: React.FC<OwnerHomeScreenProps> = ({
       </ScrollView>
 
       {/* 7. BOTTOM NAVIGATION */}
-      <View style={styles.bottomTabBar}>
+      <View style={styles.bottomTabBar} accessibilityRole="tablist">
         <TouchableOpacity
           style={styles.tabItem}
           onPress={() => onSelectTab?.('home')}
           activeOpacity={0.7}
+          accessibilityRole="tab"
+          accessibilityLabel="Home"
+          accessibilityState={{ selected: true }}
         >
           <Ionicons name="home" size={20} color="#0056A2" />
           <Text style={[styles.tabLabel, styles.tabLabelActive]}>Home</Text>
@@ -609,6 +764,9 @@ export const OwnerHomeScreen: React.FC<OwnerHomeScreenProps> = ({
           style={styles.tabItem}
           onPress={onVehiclesPress ?? (() => onSelectTab?.('vehicles'))}
           activeOpacity={0.7}
+          accessibilityRole="tab"
+          accessibilityLabel="Vehicles"
+          accessibilityState={{ selected: false }}
         >
           <Ionicons name="car-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Vehicles</Text>
@@ -618,6 +776,9 @@ export const OwnerHomeScreen: React.FC<OwnerHomeScreenProps> = ({
           style={styles.tabItem}
           onPress={onRecordsPress ?? (() => onSelectTab?.('records'))}
           activeOpacity={0.7}
+          accessibilityRole="tab"
+          accessibilityLabel="Records"
+          accessibilityState={{ selected: false }}
         >
           <Ionicons name="document-text-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Records</Text>
@@ -627,6 +788,9 @@ export const OwnerHomeScreen: React.FC<OwnerHomeScreenProps> = ({
           style={styles.tabItem}
           onPress={onProfilePress ?? (() => onSelectTab?.('profile'))}
           activeOpacity={0.7}
+          accessibilityRole="tab"
+          accessibilityLabel="Profile"
+          accessibilityState={{ selected: false }}
         >
           <Ionicons name="person-outline" size={20} color="#64748b" />
           <Text style={styles.tabLabel}>Profile</Text>
@@ -661,8 +825,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   headerIconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
@@ -671,23 +835,121 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     position: 'relative',
   },
-  notificationDot: {
-    position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#16a34a',
-    borderWidth: 1,
-    borderColor: '#ffffff',
-  },
   scrollView: {
     flex: 1,
     backgroundColor: '#f8fafc',
   },
   scrollContent: {
     paddingBottom: 24,
+  },
+  ownerDashSection: {
+    paddingTop: 14,
+    paddingBottom: 6,
+    backgroundColor: '#f8fafc',
+  },
+  ownerDashCard: {
+    backgroundColor: '#ffffff',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    padding: 14,
+    gap: 12,
+  },
+  ownerDashHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  ownerDashEyebrow: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#0056A2',
+    letterSpacing: 0.7,
+  },
+  ownerDashTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: '#0f172a',
+    marginTop: 2,
+  },
+  ownerDashLinkBtn: {
+    minHeight: 36,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: '#eff6ff',
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+  },
+  ownerDashLinkText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#0056A2',
+  },
+  vehicleChipsRow: {
+    gap: 8,
+    paddingVertical: 2,
+  },
+  vehicleQuickChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    borderRadius: 12,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    maxWidth: 190,
+  },
+  vehicleQuickName: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#0f172a',
+  },
+  vehicleQuickPlate: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#64748b',
+  },
+  quickActionGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  quickActionTile: {
+    width: '48%',
+    flexGrow: 1,
+    minHeight: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+  },
+  quickActionTileFull: {
+    width: '100%',
+  },
+  quickActionIconBox: {
+    width: 32,
+    height: 32,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quickActionLabel: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#0f172a',
   },
   heroSection: {
     paddingHorizontal: 16,
